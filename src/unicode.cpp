@@ -147,7 +147,7 @@ std::string NormalizeNfc(const std::string& s)
     const CFIndex len = CFStringGetLength(m);
     CFIndex bytes = 0;
     CFStringGetBytes(m, CFRangeMake(0, len), kCFStringEncodingUTF8, 0, false, nullptr, 0, &bytes);
-    std::vector<UInt8> buf(size_t(bytes));
+    std::vector<UInt8> buf(static_cast<size_t>(bytes));
     CFStringGetBytes(m, CFRangeMake(0, len), kCFStringEncodingUTF8, 0, false, buf.data(), bytes, nullptr);
     CFRelease(m);
     return std::string(buf.begin(), buf.end());
