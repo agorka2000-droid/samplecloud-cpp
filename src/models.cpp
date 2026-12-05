@@ -48,9 +48,11 @@ Asset ParseAsset(const json& j)
     a.title = Str(j, "title");
     a.description = Str(j, "description");
     a.author = Str(j, "author");
+    a.authorUrl = Str(j, "author_url");
+    a.sourceUrl = Str(j, "source_url");
     a.publisherName = Str(Obj(j, "publisher"), "name");
     if (const auto* p = Field(j, "pack"); p && p->is_object())
-        a.pack = PackRef{Str(*p, "id"), Str(*p, "slug"), Str(*p, "title")};
+        a.pack = PackRef{Str(*p, "id"), Str(*p, "slug"), Str(*p, "title"), Str(*p, "source_url")};
     if (const auto* l = Field(j, "license")) a.license = ParseLicense(*l);
     a.attribution = Str(j, "attribution");
     a.tags = Strings(j, "tags");

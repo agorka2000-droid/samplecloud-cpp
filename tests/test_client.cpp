@@ -235,8 +235,8 @@ TEST("search: query parameters and parsing")
     Env env;
     env.http->On(std::string("GET ") + kApi + "/v1/assets", Json(200, R"({
       "object":"list","has_more":true,"next_cursor":"eyJvIjozMH0","next_offset":30,"total":1234,
-      "data":[{"id":"ast_1","object":"asset","kind":"program","title":"Felt Piano",
-        "publisher":{"id":"pub_1","slug":"p","name":"Publisher"},"pack":{"id":"pck_9","slug":"felt","title":"Felt Pack","status":"published"},
+      "data":[{"id":"ast_1","object":"asset","kind":"program","title":"Felt Piano","author":"someone","author_url":"https://freesound.org/people/someone/",
+        "publisher":{"id":"pub_1","slug":"p","name":"Publisher"},"pack":{"id":"pck_9","slug":"felt","title":"Felt Pack","status":"published","source_url":"https://example.com/felt"},
         "license":{"id":"lic_1","slug":"cc-by-4.0","title":"CC BY 4.0","url":"https://creativecommons.org/licenses/by/4.0/","attribution_required":true},
         "attribution":"Felt Piano by X, CC BY 4.0","tags":["soft"],"instruments":[{"slug":"piano","name":"Piano"}],
         "sample":null,"program":{"program_type":"keygroup","format":"sfz","zone_count":88},"download_size_bytes":123456789,
@@ -269,6 +269,8 @@ TEST("search: query parameters and parsing")
     CHECK_EQ(a.zoneCount, 88);
     CHECK_EQ(a.downloadSizeBytes, int64_t(123456789));
     CHECK(a.pack && a.pack->slug == "felt");
+    CHECK_EQ(a.pack->sourceUrl, "https://example.com/felt");
+    CHECK_EQ(a.authorUrl, "https://freesound.org/people/someone/");
     CHECK(a.license && a.license->attributionRequired);
     CHECK_EQ(a.instruments.at(0), "piano");
     CHECK_EQ(a.previewMp3Url, "https://files.sample.cloud/p/a.mp3");

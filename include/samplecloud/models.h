@@ -48,6 +48,7 @@ struct PackRef
     std::string id;
     std::string slug;
     std::string title;
+    std::string sourceUrl; ///< where the pack comes from (its maker's page for it); may be empty
 };
 
 struct Asset
@@ -57,6 +58,8 @@ struct Asset
     std::string title;
     std::string description;
     std::string author;
+    std::string authorUrl; ///< the author's page at the source (a Freesound profile, ...); may be empty
+    std::string sourceUrl; ///< where this file comes from; may be empty
     std::string publisherName;
     std::optional<PackRef> pack;
     std::optional<License> license;
