@@ -239,7 +239,7 @@ TEST("search: query parameters and parsing")
         "publisher":{"id":"pub_1","slug":"p","name":"Publisher"},"pack":{"id":"pck_9","slug":"felt","title":"Felt Pack","status":"published"},
         "license":{"id":"lic_1","slug":"cc-by-4.0","title":"CC BY 4.0","url":"https://creativecommons.org/licenses/by/4.0/","attribution_required":true},
         "attribution":"Felt Piano by X, CC BY 4.0","tags":["soft"],"instruments":[{"slug":"piano","name":"Piano"}],
-        "sample":null,"program":{"program_type":"keygroup","format":"sfz","zone_count":88},
+        "sample":null,"program":{"program_type":"keygroup","format":"sfz","zone_count":88},"download_size_bytes":123456789,
         "previews":{"mp3":"https://files.sample.cloud/p/a.mp3","waveform_peaks":null},
         "artwork":{"url":"https://files.sample.cloud/p/art.jpg"}}]})"));
     Client client(env.Config());
@@ -267,6 +267,7 @@ TEST("search: query parameters and parsing")
     CHECK_EQ(a.kind, "program");
     CHECK_EQ(a.programFormat, "sfz");
     CHECK_EQ(a.zoneCount, 88);
+    CHECK_EQ(a.downloadSizeBytes, int64_t(123456789));
     CHECK(a.pack && a.pack->slug == "felt");
     CHECK(a.license && a.license->attributionRequired);
     CHECK_EQ(a.instruments.at(0), "piano");

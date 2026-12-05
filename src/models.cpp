@@ -72,6 +72,7 @@ Asset ParseAsset(const json& j)
     a.programType = Str(prog, "program_type");
     a.programFormat = Str(prog, "format");
     a.zoneCount = int(Int(prog, "zone_count"));
+    a.downloadSizeBytes = Int(j, "download_size_bytes");
 
     const json& previews = Obj(j, "previews");
     a.previewMp3Url = Str(previews, "mp3");

@@ -77,6 +77,10 @@ struct Asset
     std::string programFormat; ///< "sfz"
     int zoneCount = 0;
 
+    /// What a download weighs: the file, or a program with its includes and every sample it plays;
+    /// 0 if the server did not say.
+    int64_t downloadSizeBytes = 0;
+
     std::string previewMp3Url;     ///< public, no token needed
     std::string waveformPeaksUrl;  ///< public JSON with peaks
     std::string artworkUrl;        ///< may be inherited from the pack
