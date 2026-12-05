@@ -69,10 +69,11 @@ void Write(const fs::path& p, const std::string& s)
     f << s;
 }
 
-nlohmann::json File(const std::string& path, const std::string& url, const std::string& content, const std::string& assetId = "ast_s")
+nlohmann::json File(const std::string& path, const std::string& url, const std::string& content, const std::string& assetId = "ast_s",
+                    const std::string& role = "original")
 {
     return {{"path", path}, {"url", url}, {"size_bytes", content.size()}, {"sha256", Sha256::Hex(content.data(), content.size())},
-            {"asset_id", assetId}, {"attribution", nullptr}};
+            {"asset_id", assetId}, {"attribution", nullptr}, {"role", role}};
 }
 
 std::string Manifest(const std::string& type, const std::string& id, const std::vector<nlohmann::json>& files, const std::string& expires = "2026-12-05T10:35:00.000Z")
@@ -255,6 +256,29 @@ TEST("install: a program goes to Sounds/<pack> and MainFile is its .sfz")
     auto r = client.Install(Target::Asset("ast_p"), lib, {});
     REQUIRE(r);
     CHECK_EQ(r->state.folder, "Sounds/Felt Pack");
+    CHECK(r->MainFile() == env.dir / "Sounds" / "Felt Pack" / "Felt Piano.sfz");
+}
+
+TEST("install: files a program #includes come along, and MainFile is not one of them")
+{
+    Env env("install_includes");
+    env.http->On("GET https://api.sample.cloud/v1/assets/ast_p",
+                 Json(200, R"({"id":"ast_p","kind":"program","title":"Felt Piano","pack":{"id":"pck_9","slug":"felt","title":"Felt Pack"}})"));
+    // Karoryfer-style: the include ends in .sfz and sorts after the program
+    const std::string kInclude = "<region> sample=samples/c4.wav\n";
+    env.http->On("POST https://api.sample.cloud/v1/downloads",
+                 Json(200, Manifest("asset", "ast_p",
+                                    {File("Felt Piano.sfz", "https://f/a", kSfz, "ast_p"), File("controls/zones.sfz", "https://f/i", kInclude, "ast_p", "include"),
+                                     File("samples/c4.wav", "https://f/b", kWav, "ast_s")})));
+    env.http->On("GET https://f/a", Json(200, kSfz));
+    env.http->On("GET https://f/i", Json(200, kInclude));
+    env.http->On("GET https://f/b", Json(200, kWav));
+    Client client(env.Config());
+    LocalLibrary lib(env.dir, client.ApiBase());
+    auto r = client.Install(Target::Asset("ast_p"), lib, {});
+    REQUIRE(r);
+    CHECK(r->manifest.files[1].IsInclude());
+    CHECK(fs::exists(env.dir / "Sounds" / "Felt Pack" / "controls" / "zones.sfz"));
     CHECK(r->MainFile() == env.dir / "Sounds" / "Felt Pack" / "Felt Piano.sfz");
 }
 

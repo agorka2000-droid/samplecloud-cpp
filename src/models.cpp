@@ -182,6 +182,7 @@ DownloadManifest ParseManifest(const json& j)
                 if (c >= 'A' && c <= 'F') c = char(c - 'A' + 'a');
             mf.assetId = Str(f, "asset_id");
             mf.attribution = Str(f, "attribution");
+            mf.role = Str(f, "role");
             m.files.push_back(std::move(mf));
         }
     }

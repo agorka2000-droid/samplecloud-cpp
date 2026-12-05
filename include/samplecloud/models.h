@@ -196,6 +196,11 @@ struct ManifestFile
     std::string sha256; ///< lower-case hex; empty if the server does not know it
     std::string assetId;
     std::string attribution;
+    /// "original" (a sound, a program file or a sample it plays) or "include" (a file a program
+    /// #includes: it carries the program's asset id but is not a program, even if it ends in .sfz)
+    std::string role;
+
+    bool IsInclude() const { return role == "include"; }
 };
 
 struct DownloadManifest

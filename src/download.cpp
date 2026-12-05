@@ -334,7 +334,7 @@ fs::path InstallResult::MainFile() const
     fs::path best;
     for (const auto& f : manifest.files)
     {
-        if (f.assetId != state.target.id || !report.files.count(f.path)) continue;
+        if (f.assetId != state.target.id || f.IsInclude() || !report.files.count(f.path)) continue;
         auto rel = LocalRelPath(f.path);
         if (!rel) continue;
         auto p = SafeJoin(folder, *rel);
