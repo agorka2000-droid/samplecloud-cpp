@@ -138,6 +138,11 @@ Page<T> ParsePage(const json& j, F parse)
     page.hasMore = detail::Bool(j, "has_more");
     page.nextCursor = Str(j, "next_cursor");
     if (const auto* t = detail::Field(j, "total"); t && t->is_number()) page.total = t->get<int64_t>();
+    if (const auto* f = detail::Field(j, "facets"); f && f->is_object())
+        for (const auto& [facet, counts] : f->items())
+            if (counts.is_object())
+                for (const auto& [value, n] : counts.items())
+                    if (n.is_number()) page.facets[facet][value] = n.get<int64_t>();
     return page;
 }
 
@@ -519,6 +524,8 @@ Result<Page<Asset>> Client::SearchAssets(const AssetQuery& query)
         {"genre", Join(query.genres)},
         {"mood", Join(query.moods)},
         {"tag", Join(query.tags)},
+        {"attribute", Join(query.attributes)},
+        {"include", query.includeFacets ? "facets" : ""},
         {"sort", query.sort},
         {"bpm_min", query.bpmMin ? FormatNumber(*query.bpmMin) : std::string()},
         {"bpm_max", query.bpmMax ? FormatNumber(*query.bpmMax) : std::string()},
@@ -537,6 +544,16 @@ Result<Asset> Client::GetAsset(const std::string& id)
     auto j = Call("GET", "/v1/assets/" + UrlEncode(id), {}, nullptr, Auth::None);
     if (!j) return j.error();
     return ParseAsset(*j);
+}
+
+Result<std::vector<TaxonomyFacet>> Client::GetTaxonomy(const std::string& lang)
+{
+    auto j = Call("GET", "/v1/taxonomy", {{"lang", lang}}, nullptr, Auth::None);
+    if (!j) return j.error();
+    std::vector<TaxonomyFacet> out;
+    if (const auto* data = detail::Field(*j, "data"); data && data->is_array())
+        for (const auto& f : *data) out.push_back(ParseTaxonomyFacet(f));
+    return out;
 }
 
 Result<Page<Pack>> Client::ListPacks(const PackQuery& query)

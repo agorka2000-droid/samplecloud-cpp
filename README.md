@@ -21,7 +21,7 @@ may still change.
 | Area | Calls |
 |---|---|
 | Sign-in | OAuth device flow (RFC 8628): `StartDeviceAuthorization`, `PollDeviceAuthorization`, `WaitForDeviceAuthorization`. Refresh-token rotation, refresh one minute before expiry and after a 401. Tokens shared by all instances and processes through the token store. `SignInWithToken` for personal access tokens. `SignOut` revokes the session. |
-| Catalog (anonymous) | `SearchAssets` (text, kind, pack, instruments, genres, moods, tags, BPM, key, sort, cursor paging), `GetAsset`, `ListPacks`, `GetPack` |
+| Catalog (anonymous) | `SearchAssets` (text, kind, pack, instruments, genres, moods, attributes, tags, BPM, key, sort, cursor paging, facet counts), `GetAsset`, `ListPacks`, `GetPack`, `GetTaxonomy` (filter terms) |
 | Account and library | `Me`, `Library` (paged), `Acquire` (with the terms-acceptance step), `CreateDownload` |
 | Downloads | `Download`: 4 parallel files, `.part` files and rename, size and sha256 checks, files already present are skipped, fresh links when they expire, retries, progress, cancel. `Install`: the same into the shared library folder. |
 | Safety | Manifest paths are checked and cleaned (`LocalRelPath`, `SafeJoin`); nothing is written outside the target folder. |

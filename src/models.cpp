@@ -101,6 +101,35 @@ Pack ParsePack(const json& j)
     return p;
 }
 
+TaxonomyFacet ParseTaxonomyFacet(const json& j)
+{
+    TaxonomyFacet f;
+    f.raw = j;
+    f.slug = Str(j, "slug");
+    f.label = Str(j, "label", f.slug);
+    f.field = Str(j, "field");
+    f.selection = Str(j, "selection");
+    f.appliesTo = Strings(j, "applies_to");
+    if (const auto* terms = Field(j, "terms"); terms && terms->is_array())
+        for (const auto& t : *terms)
+        {
+            TaxonomyTerm term;
+            term.path = Str(t, "path");
+            term.value = Str(t, "value", term.path);
+            term.label = Str(t, "label", term.path);
+            if (const auto* d = Field(t, "depth"); d && d->is_number()) term.depth = d->get<int>();
+            if (!term.path.empty()) f.terms.push_back(std::move(term));
+        }
+    return f;
+}
+
+const TaxonomyTerm* TaxonomyFacet::Find(const std::string& path) const
+{
+    for (const auto& t : terms)
+        if (t.path == path) return &t;
+    return nullptr;
+}
+
 User ParseUser(const json& j)
 {
     User u;

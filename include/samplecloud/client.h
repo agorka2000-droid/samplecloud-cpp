@@ -143,6 +143,8 @@ public:
     Result<Asset> GetAsset(const std::string& id);
     Result<Page<Pack>> ListPacks(const PackQuery& query);
     Result<Pack> GetPack(const std::string& idOrSlug);
+    /// The filter vocabulary: facets and their term trees. lang: "en" (default) or "ru".
+    Result<std::vector<TaxonomyFacet>> GetTaxonomy(const std::string& lang = {});
 
     // --- the user's library --------------------------------------------------------------
     Result<Page<LibraryItem>> Library(const LibraryQuery& query);

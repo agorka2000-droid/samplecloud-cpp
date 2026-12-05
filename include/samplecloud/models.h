@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -108,6 +109,10 @@ struct Page
     bool hasMore = false;
     std::string nextCursor;     ///< pass back as the cursor for the next page; empty at the end
     std::optional<int64_t> total;
+    /// With AssetQuery::includeFacets: matches per filter value, by facet ("instrument", "genre",
+    /// "attribute", "kind", ...). A term counts the matches of its subterms too ("drums" includes
+    /// "drums/kick").
+    std::map<std::string, std::map<std::string, int64_t>> facets;
 };
 
 struct AssetQuery
@@ -118,6 +123,10 @@ struct AssetQuery
     std::string sampleType; ///< "loop", "one_shot"
     std::vector<std::string> instruments, genres, moods; ///< match any
     std::vector<std::string> tags;                        ///< match all
+    /// Terms of the other facets, "facet:term" ("character:bright"). Different facets: all of
+    /// them; the same facet: any.
+    std::vector<std::string> attributes;
+    bool includeFacets = false; ///< fill Page::facets
     std::string sort;       ///< "relevance", "newest", "title", "popular", "pack_order", ...
     std::optional<double> bpmMin, bpmMax;
     std::string key;        ///< "Am"
@@ -125,6 +134,31 @@ struct AssetQuery
     std::string cursor;
     /// Any other query parameter of GET /v1/assets ("attribute", "no_attribution", ...).
     std::vector<std::pair<std::string, std::string>> extra;
+};
+
+/// A term of a taxonomy facet (GET /v1/taxonomy). Terms come in tree order: a term's subterms
+/// follow it, one level deeper.
+struct TaxonomyTerm
+{
+    std::string path;  ///< "drums/hihat/open"
+    std::string value; ///< what assets store and filters take; attributes carry the facet: "character:bright"
+    std::string label; ///< in the requested language
+    int depth = 0;     ///< 0 for top-level terms
+};
+
+/// A facet: instruments, genres, moods or one of the attribute facets (source, character, ...).
+struct TaxonomyFacet
+{
+    std::string slug;      ///< "instrument", "genre", "character", ...
+    std::string label;
+    std::string field;     ///< "instruments", "genres", "moods" or "attributes": the search parameter
+    std::string selection; ///< "single" or "multi"
+    std::vector<std::string> appliesTo; ///< asset kinds
+    std::vector<TaxonomyTerm> terms;
+    nlohmann::json raw;
+
+    /// The term with this path, or nullptr.
+    const TaxonomyTerm* Find(const std::string& path) const;
 };
 
 struct PackQuery
@@ -220,6 +254,7 @@ struct DownloadManifest
 // or mistyped fields stay empty.
 Asset ParseAsset(const nlohmann::json& j);
 Pack ParsePack(const nlohmann::json& j);
+TaxonomyFacet ParseTaxonomyFacet(const nlohmann::json& j);
 User ParseUser(const nlohmann::json& j);
 Entitlement ParseEntitlement(const nlohmann::json& j, const std::string& siteBase);
 LibraryItem ParseLibraryItem(const nlohmann::json& j, const std::string& siteBase);

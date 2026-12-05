@@ -276,6 +276,58 @@ TEST("search: query parameters and parsing")
     CHECK_EQ(a.publisherName, "Publisher");
 }
 
+TEST("search: facet counts and attribute filters")
+{
+    Env env;
+    env.http->On(std::string("GET ") + kApi + "/v1/assets", Json(200, R"({
+      "object":"list","has_more":false,"next_cursor":null,"total":3,"data":[],
+      "facets":{"instrument":{"drums":2,"drums/kick":1,"keys":1},"kind":{"program":3},"genre":{}}})"));
+    Client client(env.Config());
+    AssetQuery q;
+    q.kind = "program";
+    q.attributes = {"character:bright", "source:synth"};
+    q.includeFacets = true;
+    auto page = client.SearchAssets(q);
+    REQUIRE(page);
+    const auto rq = env.http->Requests().back();
+    CHECK(rq.url.find("attribute=character%3Abright%2Csource%3Asynth") != std::string::npos);
+    CHECK(rq.url.find("include=facets") != std::string::npos);
+    CHECK_EQ(page->facets["instrument"]["drums"], 2);
+    CHECK_EQ(page->facets["instrument"]["drums/kick"], 1);
+    CHECK_EQ(page->facets["kind"]["program"], 3);
+    CHECK(page->facets["genre"].empty());
+
+    AssetQuery plain;
+    REQUIRE(client.SearchAssets(plain));
+    CHECK(env.http->Requests().back().url.find("include=") == std::string::npos);
+}
+
+TEST("taxonomy: facets and term trees")
+{
+    Env env;
+    env.http->On(std::string("GET ") + kApi + "/v1/taxonomy", Json(200, R"({"object":"list","data":[
+      {"slug":"instrument","label":"Instrument","labels":{"en":"Instrument"},"description":null,"selection":"multi",
+       "field":"instruments","applies_to":["sample","program"],"terms":[
+         {"path":"drums","value":"drums","label":"Drums","labels":{},"depth":0},
+         {"path":"drums/kick","value":"drums/kick","label":"Kick","labels":{},"depth":1}]},
+      {"slug":"character","label":"Character","selection":"multi","field":"attributes","applies_to":["sample"],
+       "terms":[{"path":"bright","value":"character:bright","label":"Bright","depth":0}]}]})"));
+    Client client(env.Config());
+    auto tx = client.GetTaxonomy("en");
+    REQUIRE(tx);
+    CHECK(env.http->Requests().back().url.find("lang=en") != std::string::npos);
+    REQUIRE(tx->size() == 2);
+    const TaxonomyFacet& inst = (*tx)[0];
+    CHECK_EQ(inst.slug, "instrument");
+    CHECK_EQ(inst.field, "instruments");
+    REQUIRE(inst.terms.size() == 2);
+    CHECK_EQ(inst.terms[1].label, "Kick");
+    CHECK_EQ(inst.terms[1].depth, 1);
+    CHECK(inst.Find("drums/kick") != nullptr);
+    CHECK(inst.Find("keys") == nullptr);
+    CHECK_EQ((*tx)[1].terms[0].value, "character:bright");
+}
+
 TEST("library listing")
 {
     Env env;
