@@ -1,0 +1,43 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config Release --parallel 2>&1 | tee build.log || {
+            # Surface the compiler and linker errors as annotations (readable without the full log).
+            grep -E "error|Error|undefined reference|ld:" build.log | grep -v "Werror" | head -20 |
+              while IFS= read -r line; do echo "::error::${line:0:900}"; done
+            exit 1
+          }
+
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          ctest --test-dir build -C Release --output-on-failure 2>&1 | tee test.log || {
+            grep -E "FAILED|FAIL " test.log | head -20 | while IFS= read -r line; do echo "::error::${line:0:900}"; done
+            exit 1
+          }

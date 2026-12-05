@@ -1,0 +1,195 @@
+#include "samplecloud/models.h"
+
+#include "json_util.h"
+
+namespace samplecloud
+{
+
+using namespace detail;
+using nlohmann::json;
+
+Target Target::FromId(const std::string& id)
+{
+    return id.rfind("pck_", 0) == 0 ? Pack(id) : Asset(id);
+}
+
+namespace
+{
+std::optional<License> ParseLicense(const json& j)
+{
+    if (!j.is_object() || j.empty()) return std::nullopt;
+    License l;
+    l.id = Str(j, "id");
+    l.slug = Str(j, "slug");
+    l.title = Str(j, "title");
+    l.url = Str(j, "url");
+    l.attributionRequired = Bool(j, "attribution_required");
+    return l;
+}
+
+std::string ImageUrl(const json& j)
+{
+    return j.is_object() ? Str(j, "url") : (j.is_string() ? j.get<std::string>() : std::string());
+}
+
+std::string Absolute(const std::string& url, const std::string& siteBase)
+{
+    if (url.empty() || url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0) return url;
+    return siteBase + (url[0] == '/' ? "" : "/") + url;
+}
+} // namespace
+
+Asset ParseAsset(const json& j)
+{
+    Asset a;
+    a.raw = j;
+    a.id = Str(j, "id");
+    a.kind = Str(j, "kind");
+    a.title = Str(j, "title");
+    a.description = Str(j, "description");
+    a.author = Str(j, "author");
+    a.publisherName = Str(Obj(j, "publisher"), "name");
+    if (const auto* p = Field(j, "pack"); p && p->is_object())
+        a.pack = PackRef{Str(*p, "id"), Str(*p, "slug"), Str(*p, "title")};
+    if (const auto* l = Field(j, "license")) a.license = ParseLicense(*l);
+    a.attribution = Str(j, "attribution");
+    a.tags = Strings(j, "tags");
+    a.genres = Strings(j, "genres");
+    a.instruments = Strings(j, "instruments");
+    a.moods = Strings(j, "moods");
+
+    const json& s = Obj(j, "sample");
+    a.sampleType = Str(s, "sample_type");
+    a.durationMs = Int(s, "duration_ms");
+    a.sampleRate = int(Int(s, "sample_rate"));
+    a.bitDepth = int(Int(s, "bit_depth"));
+    a.channels = int(Int(s, "channels"));
+    const json& music = Obj(s, "music");
+    a.bpm = Num(music, "bpm");
+    a.key = Str(music, "key");
+
+    const json& prog = Obj(j, "program");
+    a.programType = Str(prog, "program_type");
+    a.programFormat = Str(prog, "format");
+    a.zoneCount = int(Int(prog, "zone_count"));
+
+    const json& previews = Obj(j, "previews");
+    a.previewMp3Url = Str(previews, "mp3");
+    a.waveformPeaksUrl = Str(previews, "waveform_peaks");
+    if (const auto* art = Field(j, "artwork")) a.artworkUrl = ImageUrl(*art);
+    a.publishedAt = Str(j, "published_at");
+    return a;
+}
+
+Pack ParsePack(const json& j)
+{
+    Pack p;
+    p.raw = j;
+    p.id = Str(j, "id");
+    p.slug = Str(j, "slug");
+    p.title = Str(j, "title");
+    p.subtitle = Str(j, "subtitle");
+    p.description = Str(j, "description");
+    p.packType = Str(j, "pack_type");
+    const auto* pub = Field(j, "publisher");
+    p.publisherName = pub ? (pub->is_string() ? pub->get<std::string>() : Str(*pub, "name")) : std::string();
+    if (const auto* c = Field(j, "cover")) p.coverUrl = ImageUrl(*c);
+    if (const auto* l = Field(j, "license")) p.license = ParseLicense(*l);
+    p.tags = Strings(j, "tags");
+    p.genres = Strings(j, "genres");
+    p.publishedAt = Str(j, "published_at");
+    return p;
+}
+
+User ParseUser(const json& j)
+{
+    User u;
+    u.raw = j;
+    u.id = Str(j, "id");
+    u.name = Str(j, "name");
+    u.handle = Str(j, "handle");
+    u.email = Str(j, "email");
+    u.scopes = Strings(Obj(j, "token"), "scopes");
+    return u;
+}
+
+Entitlement ParseEntitlement(const json& j, const std::string& siteBase)
+{
+    Entitlement e;
+    e.raw = j;
+    e.id = Str(j, "id");
+    const json& t = Obj(j, "target");
+    e.target = {Str(t, "type") == "asset" ? Target::Type::Asset : Target::Type::Pack, Str(t, "id")};
+    e.scope = Str(j, "scope");
+    e.status = Str(j, "status");
+    const json& l = Obj(j, "license");
+    e.licenseSlug = Str(l, "slug");
+    e.licenseTitle = Str(l, "title");
+    e.licenseUrl = Absolute(Str(l, "url"), siteBase);
+    e.grantedAt = Str(j, "granted_at");
+    return e;
+}
+
+LibraryItem ParseLibraryItem(const json& j, const std::string& siteBase)
+{
+    LibraryItem item;
+    item.entitlement = ParseEntitlement(Obj(j, "entitlement"), siteBase);
+    if (const auto* p = Field(j, "pack"); p && p->is_object())
+    {
+        LibraryItem::PackSummary s;
+        s.id = Str(*p, "id");
+        s.slug = Str(*p, "slug");
+        s.title = Str(*p, "title");
+        const auto* pub = Field(*p, "publisher");
+        s.publisherName = pub ? (pub->is_string() ? pub->get<std::string>() : Str(*pub, "name")) : std::string();
+        s.assetCount = Int(*p, "asset_count");
+        if (const auto* c = Field(*p, "cover")) s.coverUrl = ImageUrl(*c);
+        item.pack = s;
+    }
+    if (const auto* a = Field(j, "asset"); a && a->is_object())
+    {
+        LibraryItem::AssetSummary s;
+        s.id = Str(*a, "id");
+        s.title = Str(*a, "title");
+        s.kind = Str(*a, "kind");
+        const json& pk = Obj(*a, "pack");
+        s.packSlug = Str(pk, "slug");
+        s.packTitle = Str(pk, "title");
+        item.asset = s;
+    }
+    return item;
+}
+
+DownloadManifest ParseManifest(const json& j)
+{
+    DownloadManifest m;
+    m.raw = j;
+    const json& t = Obj(j, "target");
+    m.target = {Str(t, "type") == "asset" ? Target::Type::Asset : Target::Type::Pack, Str(t, "id")};
+    m.entitlementId = Str(j, "entitlement_id");
+    m.expiresAt = Str(j, "expires_at");
+    m.expiresAtMs = ParseIsoTime(m.expiresAt);
+    if (const auto* files = Field(j, "files"); files && files->is_array())
+    {
+        for (const auto& f : *files)
+        {
+            ManifestFile mf;
+            mf.path = Str(f, "path");
+            mf.url = Str(f, "url");
+            mf.sizeBytes = Int(f, "size_bytes");
+            mf.sha256 = Str(f, "sha256");
+            for (char& c : mf.sha256)
+                if (c >= 'A' && c <= 'F') c = char(c - 'A' + 'a');
+            mf.assetId = Str(f, "asset_id");
+            mf.attribution = Str(f, "attribution");
+            m.files.push_back(std::move(mf));
+        }
+    }
+    const json& zip = Obj(j, "zip");
+    m.zipUrl = Str(zip, "url");
+    m.zipFilename = Str(zip, "filename");
+    m.zipSizeBytes = Int(zip, "size_bytes");
+    return m;
+}
+
+} // namespace samplecloud

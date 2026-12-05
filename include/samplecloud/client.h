@@ -1,0 +1,207 @@
+#pragma once
+// samplecloud::Client: the sample.cloud API for desktop apps and plugins.
+//
+//   ClientConfig cfg;
+//   cfg.clientId = "app_...";                       // your OAuth client (public, no secret)
+//   cfg.tokenStore = MakeDefaultTokenStore("My App");
+//   Client client(cfg);
+//
+//   if (!client.IsSignedIn()) {
+//       auto da = client.StartDeviceAuthorization(); // show da->userCode, open da->verificationUriComplete
+//       client.WaitForDeviceAuthorization(*da, &cancel);
+//   }
+//   auto page = client.SearchAssets({.q = "piano", .kind = "program"});
+//   client.Acquire(Target::Pack("pck_..."), /*acceptTerms*/ false);
+//   LocalLibrary lib(LocalLibrary::DefaultRoot(), client.ApiBase());
+//   auto installed = client.Install(Target::Pack("pck_..."), lib, {});
+//
+// Every call blocks: run them on a worker thread, never on an audio thread. A Client is safe to
+// use from several threads at once; token refresh is serialized and shared with other processes
+// through the token store.
+
+#include "samplecloud/auth.h"
+#include "samplecloud/http.h"
+#include "samplecloud/library.h"
+#include "samplecloud/models.h"
+#include "samplecloud/result.h"
+
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace samplecloud
+{
+
+/// Version of this library.
+const char* LibraryVersion();
+/// The API version this library was written against (sent as SampleCloud-Version).
+const char* ApiVersion();
+
+struct ClientConfig
+{
+    /// API base; a trailing "/" or "/v1" is ignored.
+    std::string apiBase = "https://api.sample.cloud";
+    /// OAuth server and site; empty = derived from apiBase ("api.sample.cloud" -> "https://sample.cloud").
+    std::string authBase;
+    /// OAuth client id of the app ("app_..."), registered as a public client. Needed to sign in.
+    std::string clientId;
+    std::string scopes = "profile:read catalog:read library:read library:write downloads";
+    /// Product token for User-Agent, e.g. "SampleCloudPlayer/0.2.0"; the library appends its own.
+    std::string userAgent;
+    /// Shown in the user's list of signed-in devices; empty = the computer name.
+    std::string deviceName;
+
+    std::shared_ptr<HttpTransport> transport;   ///< empty = MakeDefaultTransport()
+    std::shared_ptr<TokenStore> tokenStore;     ///< empty = in memory only
+
+    /// Clock and sleep, replaceable in tests. sleep returns false if cancelled.
+    std::function<int64_t()> nowMs;
+    std::function<bool(int ms, const std::atomic<bool>* cancel)> sleep;
+};
+
+struct DownloadProgress
+{
+    int totalFiles = 0;
+    int finishedFiles = 0; ///< downloaded + skipped + failed
+    int64_t totalBytes = 0;
+    int64_t finishedBytes = 0; ///< includes skipped files and bytes of files in flight
+    std::string currentPath;
+};
+
+struct DownloadOptions
+{
+    int parallel = 4;
+    /// Called from download threads, at most every ~100 ms per file and once per finished file.
+    std::function<void(const DownloadProgress&)> onProgress;
+    const std::atomic<bool>* cancel = nullptr;
+};
+
+struct FileFailure
+{
+    std::string path; ///< manifest path
+    Error error;
+};
+
+struct DownloadReport
+{
+    int downloaded = 0;
+    int skipped = 0; ///< already on disk with the right size and hash
+    std::vector<FileFailure> failures;
+    /// manifest path -> sha256 of every file that is now on disk
+    std::map<std::string, std::string> files;
+    bool Complete() const { return failures.empty(); }
+};
+
+struct InstallResult
+{
+    std::filesystem::path folder; ///< absolute folder of the target
+    TargetState state;
+    DownloadReport report;
+    DownloadManifest manifest;
+
+    /// For an asset target: the local file of that asset (the .sfz of a program, the .wav of a
+    /// sample). Empty if not found or not downloaded.
+    std::filesystem::path MainFile() const;
+    /// Every downloaded file with this extension (".sfz"), sorted.
+    std::vector<std::filesystem::path> FilesWithExtension(const std::string& ext) const;
+};
+
+class Client
+{
+public:
+    explicit Client(ClientConfig config);
+    ~Client();
+    Client(const Client&) = delete;
+    Client& operator=(const Client&) = delete;
+
+    const std::string& ApiBase() const { return m_apiBase; }
+    const std::string& AuthBase() const { return m_authBase; }
+
+    // --- sign-in -------------------------------------------------------------------------
+    /// True if a session is stored (it may still turn out to be revoked on the next call).
+    bool IsSignedIn();
+    Result<DeviceAuthorization> StartDeviceAuthorization();
+    /// One poll of the token endpoint. Call no faster than auth.intervalSeconds (it grows when
+    /// the server says slow_down). On Approved the tokens are stored.
+    Result<DeviceAuthStatus> PollDeviceAuthorization(DeviceAuthorization& auth);
+    /// Polls until approved, denied, expired or cancelled. Ok only when approved.
+    Result<void> WaitForDeviceAuthorization(DeviceAuthorization& auth, const std::atomic<bool>* cancel = nullptr);
+    /// Uses a personal access token ("sc_pat_...") instead of OAuth sign-in.
+    Result<void> SignInWithToken(const std::string& personalAccessToken);
+    /// Revokes the session on the server (best effort) and forgets it locally.
+    Result<void> SignOut();
+
+    // --- account and catalog -------------------------------------------------------------
+    Result<User> Me();
+    Result<Page<Asset>> SearchAssets(const AssetQuery& query);
+    Result<Asset> GetAsset(const std::string& id);
+    Result<Page<Pack>> ListPacks(const PackQuery& query);
+    Result<Pack> GetPack(const std::string& idOrSlug);
+
+    // --- the user's library --------------------------------------------------------------
+    Result<Page<LibraryItem>> Library(const LibraryQuery& query);
+    /// Gets a free pack or asset into the user's library. Without acceptTerms, a user who has not
+    /// accepted the current terms gets an Api error with code "terms_not_accepted"; show
+    /// TermsUrl(error) and call again with acceptTerms = true once they agree.
+    Result<AcquireResult> Acquire(const Target& target, bool acceptTerms = false);
+    /// Download links for a target the user holds (Api error "not_entitled" otherwise).
+    Result<DownloadManifest> CreateDownload(const Target& target);
+
+    /// Downloads every file of the target into `folder` (manifest paths below it), skipping files
+    /// that are already there with the right size and hash. Fetches a fresh manifest when links
+    /// expire. Partial failures are listed in the report; the call fails only if no manifest
+    /// could be had or it was cancelled.
+    Result<DownloadReport> Download(const Target& target, const std::filesystem::path& folder,
+                                    const DownloadOptions& options, DownloadManifest* manifestOut = nullptr);
+
+    /// Download into the shared library folder: locks it, picks the target's folder, downloads
+    /// and records the result in state.json.
+    Result<InstallResult> Install(const Target& target, LocalLibrary& library, const DownloadOptions& options);
+
+    // --- low level -----------------------------------------------------------------------
+    enum class Auth
+    {
+        None,     ///< anonymous
+        Required, ///< Bearer token; NotSignedIn error without a session
+    };
+    /// Any /v1 call. `path` starts with "/v1/". body: JSON for POST/PUT/PATCH (null = none).
+    Result<nlohmann::json> Call(const std::string& method, const std::string& path,
+                                const std::vector<std::pair<std::string, std::string>>& query,
+                                const nlohmann::json& body, Auth auth, const std::string& idempotencyKey = {},
+                                int* statusOut = nullptr);
+
+    /// A valid access token (refreshed if it expires within a minute), for hosts that call the API
+    /// themselves.
+    Result<std::string> AccessToken(bool forceRefresh = false);
+
+private:
+    struct OAuthReply;
+    Result<OAuthReply> OAuthPost(const std::string& path, const std::vector<std::pair<std::string, std::string>>& form);
+    Result<void> StoreTokenReply(const nlohmann::json& j);
+    Result<std::string> RefreshLocked(bool force);
+    Headers BaseHeaders() const;
+    int64_t Now() const;
+    bool Sleep(int ms, const std::atomic<bool>* cancel) const;
+
+    ClientConfig m_cfg;
+    std::string m_apiBase, m_authBase, m_userAgent;
+    std::mutex m_tokenMutex;
+    std::optional<Tokens> m_tokens;
+    bool m_tokensLoaded = false;
+};
+
+/// The terms page from a "terms_not_accepted" error, or empty.
+std::string TermsUrl(const Error& error);
+
+/// "https://api.sample.cloud/v1/" -> "https://api.sample.cloud"
+std::string NormalizeApiBase(const std::string& apiBase);
+/// "https://api.sample.cloud" -> "https://sample.cloud" (drops a leading "api." and any path)
+std::string AuthBaseFor(const std::string& apiBase);
+
+} // namespace samplecloud

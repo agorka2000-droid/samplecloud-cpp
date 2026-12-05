@@ -1,0 +1,390 @@
+// Client against recorded server responses: device flow, refresh, catalog, acquisitions, errors.
+
+#include "fake_transport.h"
+#include "test.h"
+
+#include "samplecloud/client.h"
+
+#include <filesystem>
+
+using namespace samplecloud;
+using sctest::FakeTransport;
+using sctest::Json;
+
+namespace
+{
+const char* kApi = "https://api.sample.cloud";
+const char* kAuth = "https://sample.cloud";
+
+struct Env
+{
+    std::shared_ptr<FakeTransport> http = std::make_shared<FakeTransport>();
+    std::shared_ptr<TokenStore> store = MakeMemoryTokenStore();
+    int64_t now = 1796466000000LL;
+    int slept = 0;
+
+    ClientConfig Config()
+    {
+        ClientConfig c;
+        c.clientId = "app_01TESTTESTTESTTESTTESTTEST";
+        c.userAgent = "Test/1.0";
+        c.deviceName = "test-pc";
+        c.transport = http;
+        c.tokenStore = store;
+        c.nowMs = [this] { return now; };
+        c.sleep = [this](int ms, const std::atomic<bool>* cancel) {
+            slept += ms;
+            now += ms;
+            return !(cancel && cancel->load());
+        };
+        return c;
+    }
+
+    void SignedIn(int64_t expiresInMs = 3600000)
+    {
+        Tokens t;
+        t.accessToken = "sc_at_old";
+        t.refreshToken = "sc_rt_old";
+        t.expiresAtMs = now + expiresInMs;
+        t.clientId = "app_01TESTTESTTESTTESTTESTTEST";
+        store->Save(kApi, t);
+    }
+};
+
+std::string Header(const HttpRequest& rq, const std::string& name)
+{
+    for (const auto& h : rq.headers)
+        if (h.first == name) return h.second;
+    return {};
+}
+
+const char* kTokenReply = R"({"access_token":"sc_at_new","token_type":"Bearer","expires_in":3600,"refresh_token":"sc_rt_new","scope":"profile:read downloads"})";
+} // namespace
+
+TEST("device flow: pending, slow_down, approved")
+{
+    Env env;
+    env.http->On(std::string("POST ") + kAuth + "/oauth/device_authorization",
+                 Json(200, R"({"device_code":"dc123","user_code":"BCDF-GHJK","verification_uri":"https://sample.cloud/device",
+                     "verification_uri_complete":"https://sample.cloud/device?user_code=BCDF-GHJK","expires_in":600,"interval":5})"));
+    env.http->On(std::string("POST ") + kAuth + "/oauth/token", Json(400, R"({"error":"authorization_pending"})"));
+    env.http->On(std::string("POST ") + kAuth + "/oauth/token", Json(400, R"({"error":"slow_down"})"));
+    env.http->On(std::string("POST ") + kAuth + "/oauth/token", Json(200, kTokenReply));
+    Client client(env.Config());
+    CHECK(!client.IsSignedIn());
+
+    auto da = client.StartDeviceAuthorization();
+    REQUIRE(da);
+    CHECK_EQ(da->userCode, "BCDF-GHJK");
+    CHECK_EQ(da->verificationUriComplete, "https://sample.cloud/device?user_code=BCDF-GHJK");
+    CHECK_EQ(da->intervalSeconds, 5);
+    const auto start = env.http->Requests().back();
+    CHECK(start.body.find("client_id=app_01TESTTESTTESTTESTTESTTEST") != std::string::npos);
+    CHECK(start.body.find("scope=profile%3Aread%20catalog%3Aread") != std::string::npos);
+    CHECK(start.body.find("device_name=test-pc") != std::string::npos);
+    CHECK_EQ(Header(start, "Content-Type"), "application/x-www-form-urlencoded");
+
+    auto r = client.WaitForDeviceAuthorization(*da);
+    REQUIRE(r);
+    CHECK_EQ(da->intervalSeconds, 10); // slow_down added 5 s
+    CHECK_EQ(env.slept, 5000 + 5000 + 10000);
+    CHECK(client.IsSignedIn());
+    auto stored = env.store->Load(kApi);
+    REQUIRE(stored);
+    CHECK_EQ(stored->accessToken, "sc_at_new");
+    CHECK_EQ(stored->refreshToken, "sc_rt_new");
+    CHECK_EQ(stored->expiresAtMs, env.now + 3600000);
+    CHECK(env.http->Requests().back().body.find("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code") != std::string::npos);
+}
+
+TEST("device flow: denied and expired")
+{
+    Env env;
+    env.http->On(std::string("POST ") + kAuth + "/oauth/device_authorization",
+                 Json(200, R"({"device_code":"d","user_code":"BBBB-CCCC","verification_uri":"u","expires_in":600,"interval":1})"));
+    env.http->On(std::string("POST ") + kAuth + "/oauth/token", Json(400, R"({"error":"access_denied"})"));
+    Client client(env.Config());
+    auto da = client.StartDeviceAuthorization();
+    REQUIRE(da);
+    auto r = client.WaitForDeviceAuthorization(*da);
+    CHECK(!r);
+    CHECK(r.error().Is("access_denied"));
+
+    DeviceAuthorization old = *da;
+    old.expiresAtMs = env.now - 1;
+    auto st = client.PollDeviceAuthorization(old);
+    REQUIRE(st);
+    CHECK(*st == DeviceAuthStatus::Expired);
+}
+
+TEST("device flow needs a client id")
+{
+    Env env;
+    auto cfg = env.Config();
+    cfg.clientId.clear();
+    Client client(cfg);
+    auto da = client.StartDeviceAuthorization();
+    CHECK(!da);
+    CHECK(da.error().kind == Error::Kind::InvalidArgument);
+}
+
+TEST("requests carry the version, user agent and bearer token")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("GET ") + kApi + "/v1/me",
+                 Json(200, R"({"id":"usr_1","object":"user","name":"Oleg","handle":null,"token":{"type":"oauth","scopes":["profile:read"]}})"));
+    Client client(env.Config());
+    auto me = client.Me();
+    REQUIRE(me);
+    CHECK_EQ(me->id, "usr_1");
+    CHECK_EQ(me->name, "Oleg");
+    CHECK(me->handle.empty());
+    CHECK(me->scopes.size() == 1);
+    const auto rq = env.http->Requests().back();
+    CHECK_EQ(Header(rq, "Authorization"), "Bearer sc_at_old");
+    CHECK_EQ(Header(rq, "SampleCloud-Version"), "2026-12-04");
+    CHECK(Header(rq, "User-Agent").rfind("Test/1.0 samplecloud-cpp/", 0) == 0);
+}
+
+TEST("an access token about to expire is refreshed first")
+{
+    Env env;
+    env.SignedIn(30000); // expires in 30 s: inside the one-minute margin
+    env.http->On(std::string("POST ") + kAuth + "/oauth/token", Json(200, kTokenReply));
+    env.http->On(std::string("GET ") + kApi + "/v1/me", Json(200, R"({"id":"usr_1"})"));
+    Client client(env.Config());
+    REQUIRE(client.Me());
+    const auto rqs = env.http->Requests();
+    REQUIRE(rqs.size() == 2);
+    CHECK(rqs[0].body.find("grant_type=refresh_token") != std::string::npos);
+    CHECK(rqs[0].body.find("refresh_token=sc_rt_old") != std::string::npos);
+    CHECK_EQ(Header(rqs[1], "Authorization"), "Bearer sc_at_new");
+    CHECK_EQ(env.store->Load(kApi)->refreshToken, "sc_rt_new");
+}
+
+TEST("a 401 refreshes once and repeats the request")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("GET ") + kApi + "/v1/me", Json(401, R"({"type":"about:blank","title":"Unauthorized","status":401})"));
+    env.http->On(std::string("GET ") + kApi + "/v1/me", Json(200, R"({"id":"usr_1"})"));
+    env.http->On(std::string("POST ") + kAuth + "/oauth/token", Json(200, kTokenReply));
+    Client client(env.Config());
+    auto me = client.Me();
+    REQUIRE(me);
+    CHECK_EQ(env.http->Count("GET https://api.sample.cloud/v1/me"), 2);
+    CHECK_EQ(env.http->Count("POST https://sample.cloud/oauth/token"), 1);
+}
+
+TEST("a rejected refresh token signs the client out")
+{
+    Env env;
+    env.SignedIn(0 - 1000); // already expired
+    env.http->On(std::string("POST ") + kAuth + "/oauth/token",
+                 Json(400, R"({"error":"invalid_grant","error_description":"refresh token reuse; sign in again"})"));
+    Client client(env.Config());
+    auto me = client.Me();
+    CHECK(!me);
+    CHECK(me.error().kind == Error::Kind::NotSignedIn);
+    CHECK(!env.store->Load(kApi));
+    CHECK(!client.IsSignedIn());
+}
+
+TEST("a token refreshed by another process is picked up")
+{
+    Env env;
+    env.SignedIn(30000);
+    Client client(env.Config());
+    CHECK(client.IsSignedIn()); // loads sc_at_old
+    Tokens other;
+    other.accessToken = "sc_at_other";
+    other.refreshToken = "sc_rt_other";
+    other.expiresAtMs = env.now + 3600000;
+    env.store->Save(kApi, other);
+    env.http->On(std::string("GET ") + kApi + "/v1/me", Json(200, R"({"id":"usr_1"})"));
+    REQUIRE(client.Me());
+    CHECK_EQ(env.http->Count("POST"), 0);
+    CHECK_EQ(Header(env.http->Requests().back(), "Authorization"), "Bearer sc_at_other");
+}
+
+TEST("not signed in")
+{
+    Env env;
+    Client client(env.Config());
+    auto lib = client.Library({});
+    CHECK(!lib);
+    CHECK(lib.error().kind == Error::Kind::NotSignedIn);
+    CHECK(env.http->Requests().empty());
+}
+
+TEST("sign out revokes the refresh token and forgets the session")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("POST ") + kAuth + "/oauth/revoke", Json(200, ""));
+    Client client(env.Config());
+    REQUIRE(client.SignOut());
+    CHECK(env.http->Requests().back().body.find("token=sc_rt_old") != std::string::npos);
+    CHECK(!env.store->Load(kApi));
+    CHECK(!client.IsSignedIn());
+}
+
+TEST("search: query parameters and parsing")
+{
+    Env env;
+    env.http->On(std::string("GET ") + kApi + "/v1/assets", Json(200, R"({
+      "object":"list","has_more":true,"next_cursor":"eyJvIjozMH0","next_offset":30,"total":1234,
+      "data":[{"id":"ast_1","object":"asset","kind":"program","title":"Felt Piano",
+        "publisher":{"id":"pub_1","slug":"p","name":"Publisher"},"pack":{"id":"pck_9","slug":"felt","title":"Felt Pack","status":"published"},
+        "license":{"id":"lic_1","slug":"cc-by-4.0","title":"CC BY 4.0","url":"https://creativecommons.org/licenses/by/4.0/","attribution_required":true},
+        "attribution":"Felt Piano by X, CC BY 4.0","tags":["soft"],"instruments":[{"slug":"piano","name":"Piano"}],
+        "sample":null,"program":{"program_type":"keygroup","format":"sfz","zone_count":88},
+        "previews":{"mp3":"https://files.sample.cloud/p/a.mp3","waveform_peaks":null},
+        "artwork":{"url":"https://files.sample.cloud/p/art.jpg"}}]})"));
+    Client client(env.Config());
+    AssetQuery q;
+    q.q = "felt piano";
+    q.kind = "program";
+    q.instruments = {"piano", "keys"};
+    q.bpmMin = 90;
+    q.limit = 500;
+    auto page = client.SearchAssets(q);
+    REQUIRE(page);
+    const auto rq = env.http->Requests().back();
+    CHECK(rq.url.find("q=felt%20piano") != std::string::npos);
+    CHECK(rq.url.find("kind=program") != std::string::npos);
+    CHECK(rq.url.find("instrument=piano%2Ckeys") != std::string::npos);
+    CHECK(rq.url.find("bpm_min=90") != std::string::npos);
+    CHECK(rq.url.find("limit=100") != std::string::npos);
+    CHECK(rq.url.find("genre=") == std::string::npos); // empty parameters are left out
+    CHECK(Header(rq, "Authorization").empty());        // the catalog is anonymous
+    CHECK(page->hasMore);
+    CHECK_EQ(page->nextCursor, "eyJvIjozMH0");
+    CHECK(page->total && *page->total == 1234);
+    REQUIRE(page->items.size() == 1);
+    const Asset& a = page->items[0];
+    CHECK_EQ(a.kind, "program");
+    CHECK_EQ(a.programFormat, "sfz");
+    CHECK_EQ(a.zoneCount, 88);
+    CHECK(a.pack && a.pack->slug == "felt");
+    CHECK(a.license && a.license->attributionRequired);
+    CHECK_EQ(a.instruments.at(0), "piano");
+    CHECK_EQ(a.previewMp3Url, "https://files.sample.cloud/p/a.mp3");
+    CHECK(a.waveformPeaksUrl.empty());
+    CHECK_EQ(a.artworkUrl, "https://files.sample.cloud/p/art.jpg");
+    CHECK_EQ(a.publisherName, "Publisher");
+}
+
+TEST("library listing")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("GET ") + kApi + "/v1/me/library", Json(200, R"({"object":"list","has_more":false,"next_cursor":null,
+      "data":[{"entitlement":{"id":"ent_1","object":"entitlement","target":{"type":"pack","id":"pck_9"},"scope":"full_pack",
+        "source":"free_claim","status":"active","license":{"slug":"cc0-1.0","title":"CC0","version":"1.0","url":"/licenses/cc0-1.0"},
+        "granted_at":"2026-12-05T10:00:00.000Z"},
+        "pack":{"id":"pck_9","slug":"felt","title":"Felt Pack","publisher":"Publisher","asset_count":42,"cover":null},"asset":null}]})"));
+    Client client(env.Config());
+    auto page = client.Library({});
+    REQUIRE(page);
+    REQUIRE(page->items.size() == 1);
+    const auto& item = page->items[0];
+    CHECK(item.entitlement.target.type == Target::Type::Pack);
+    CHECK_EQ(item.entitlement.licenseUrl, "https://sample.cloud/licenses/cc0-1.0");
+    CHECK(item.pack && item.pack->assetCount == 42 && item.pack->publisherName == "Publisher");
+    CHECK(!item.asset);
+    CHECK(page->nextCursor.empty());
+}
+
+TEST("acquire: terms first, then accepted")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("POST ") + kApi + "/v1/acquisitions",
+                 Json(403, R"({"type":"https://sample.cloud/docs/api/errors/#terms_not_accepted","title":"Terms not accepted","status":403,
+                     "detail":"accept the terms first","terms_url":"https://sample.cloud/terms","terms_version":"2026-12-04","request_id":"req_1"})",
+                      {{"Request-Id", "req_1"}}));
+    env.http->On(std::string("POST ") + kApi + "/v1/acquisitions",
+                 Json(201, R"({"id":"ent_1","object":"entitlement","target":{"type":"pack","id":"pck_9"},"scope":"full_pack","status":"active"})"));
+    Client client(env.Config());
+    auto r = client.Acquire(Target::Pack("pck_9"));
+    REQUIRE(!r);
+    CHECK(r.error().kind == Error::Kind::Api);
+    CHECK_EQ(r.error().status, 403);
+    CHECK(r.error().Is("terms_not_accepted"));
+    CHECK_EQ(TermsUrl(r.error()), "https://sample.cloud/terms");
+    CHECK_EQ(r.error().requestId, "req_1");
+    const auto first = env.http->Requests().back();
+    CHECK_EQ(first.body, R"({"pack_id":"pck_9"})");
+    CHECK(Header(first, "Idempotency-Key").size() == 36);
+
+    auto ok = client.Acquire(Target::Pack("pck_9"), true);
+    REQUIRE(ok);
+    CHECK(ok->created);
+    CHECK_EQ(ok->entitlement.id, "ent_1");
+    const auto second = env.http->Requests().back();
+    CHECK(second.body.find("\"accept_terms\":true") != std::string::npos);
+    CHECK(Header(first, "Idempotency-Key") != Header(second, "Idempotency-Key"));
+}
+
+TEST("rate limit: waits for Retry-After and repeats")
+{
+    Env env;
+    env.http->On(std::string("GET ") + kApi + "/v1/packs/felt",
+                 Json(429, R"({"type":"https://sample.cloud/docs/api/errors/#rate_limited","status":429})", {{"Retry-After", "7"}}));
+    env.http->On(std::string("GET ") + kApi + "/v1/packs/felt", Json(200, R"({"id":"pck_9","slug":"felt","title":"Felt Pack"})"));
+    Client client(env.Config());
+    auto p = client.GetPack("felt");
+    REQUIRE(p);
+    CHECK_EQ(p->title, "Felt Pack");
+    CHECK_EQ(env.slept, 7000);
+}
+
+TEST("API errors are parsed from problem+json")
+{
+    Env env;
+    env.http->On(std::string("GET ") + kApi + "/v1/assets/ast_x", Json(404, R"({"type":"about:blank","title":"Not Found","status":404})"));
+    Client client(env.Config());
+    auto a = client.GetAsset("ast_x");
+    REQUIRE(!a);
+    CHECK_EQ(a.error().status, 404);
+    CHECK_EQ(a.error().code, "http_404");
+    CHECK_EQ(a.error().message, "Not Found");
+}
+
+TEST("network errors are retried for GET")
+{
+    Env env;
+    Client client(env.Config()); // no route: every request fails with a network error
+    auto a = client.GetAsset("ast_x");
+    CHECK(!a);
+    CHECK(a.error().kind == Error::Kind::Network);
+    CHECK_EQ(env.http->Count("GET"), 3);
+}
+
+TEST("file token store round trip")
+{
+    const auto file = std::filesystem::temp_directory_path() / "samplecloud_test_tokens" / "credentials.json";
+    std::filesystem::remove_all(file.parent_path());
+    auto store = MakeFileTokenStore(file.string());
+    CHECK(!store->Load(kApi));
+    Tokens t;
+    t.accessToken = "sc_at_x";
+    t.refreshToken = "sc_rt_x";
+    t.expiresAtMs = 123;
+    t.scope = "downloads";
+    t.clientId = "app_1";
+    CHECK(store->Save(kApi, t));
+    CHECK(store->Save("http://127.0.0.1:3001", t));
+    auto back = MakeFileTokenStore(file.string())->Load(kApi);
+    REQUIRE(back);
+    CHECK_EQ(back->refreshToken, "sc_rt_x");
+    CHECK_EQ(back->expiresAtMs, 123);
+    CHECK_EQ(back->clientId, "app_1");
+    CHECK(store->Remove(kApi));
+    CHECK(!store->Load(kApi));
+    CHECK(store->Load("http://127.0.0.1:3001"));
+    CHECK(store->Remove("http://127.0.0.1:3001"));
+    CHECK(!std::filesystem::exists(file)); // the last session removes the file
+}
