@@ -110,6 +110,7 @@ int main(int argc, char** argv)
         auto da = client.StartDeviceAuthorization();
         if (!da) return Fail(da.error());
         std::printf("Open %s\nand confirm the code %s\n", da->verificationUriComplete.c_str(), da->userCode.c_str());
+        std::fflush(stdout);
         auto r = client.WaitForDeviceAuthorization(*da);
         if (!r) return Fail(r.error());
         auto me = client.Me();
