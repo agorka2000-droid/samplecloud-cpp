@@ -142,7 +142,7 @@ Page<T> ParsePage(const json& j, F parse)
         for (const auto& [facet, counts] : f->items())
             if (counts.is_object())
                 for (const auto& [value, n] : counts.items())
-                    if (n.is_number()) page.facets[facet][value] = n.get<int64_t>();
+                    if (n.is_number()) page.facets[facet][value] = n.template get<int64_t>(); // "template": GCC 11 sees n as dependent
     return page;
 }
 
