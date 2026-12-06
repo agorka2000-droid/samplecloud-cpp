@@ -117,6 +117,20 @@ TEST("device flow: denied and expired")
     CHECK(*st == DeviceAuthStatus::Expired);
 }
 
+TEST("device flow with other scopes")
+{
+    Env env;
+    env.http->On(std::string("POST ") + kAuth + "/oauth/device_authorization",
+                 Json(400, R"({"error":"invalid_scope","error_description":"not allowed for this app: presets:write"})"));
+    Client client(env.Config());
+    auto da = client.StartDeviceAuthorization("profile:read presets:write");
+    CHECK(!da);
+    CHECK(da.error().Is("invalid_scope"));
+    const auto sent = env.http->Requests();
+    REQUIRE(!sent.empty());
+    CHECK(sent.back().body.find("scope=profile%3Aread%20presets%3Awrite") != std::string::npos);
+}
+
 TEST("device flow needs a client id")
 {
     Env env;

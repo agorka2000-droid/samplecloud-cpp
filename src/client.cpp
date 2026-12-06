@@ -272,11 +272,13 @@ bool Client::IsSignedIn()
     return m_tokens.has_value();
 }
 
-Result<DeviceAuthorization> Client::StartDeviceAuthorization()
+Result<DeviceAuthorization> Client::StartDeviceAuthorization() { return StartDeviceAuthorization(m_cfg.scopes); }
+
+Result<DeviceAuthorization> Client::StartDeviceAuthorization(const std::string& scopes)
 {
     if (m_cfg.clientId.empty()) return Error::Make(Error::Kind::InvalidArgument, "ClientConfig::clientId is not set", "no_client_id");
     auto r = OAuthPost("/oauth/device_authorization", {{"client_id", m_cfg.clientId},
-                                                        {"scope", m_cfg.scopes},
+                                                        {"scope", scopes.empty() ? m_cfg.scopes : scopes},
                                                         {"device_name", m_cfg.deviceName},
                                                         {"platform", PlatformName()}});
     if (!r) return r.error();

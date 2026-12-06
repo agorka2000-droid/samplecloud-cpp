@@ -127,6 +127,9 @@ public:
     /// True if a session is stored (it may still turn out to be revoked on the next call).
     bool IsSignedIn();
     Result<DeviceAuthorization> StartDeviceAuthorization();
+    /// The same with other scopes than ClientConfig::scopes, e.g. a feature that needs one more.
+    /// A server that does not allow one of them answers with an OAuth error "invalid_scope".
+    Result<DeviceAuthorization> StartDeviceAuthorization(const std::string& scopes);
     /// One poll of the token endpoint. Call no faster than auth.intervalSeconds (it grows when
     /// the server says slow_down). On Approved the tokens are stored.
     Result<DeviceAuthStatus> PollDeviceAuthorization(DeviceAuthorization& auth);
