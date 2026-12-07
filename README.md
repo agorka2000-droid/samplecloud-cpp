@@ -25,6 +25,7 @@ may still change.
 | Account and library | `Me`, `Library` (paged), `Acquire` (with the terms-acceptance step), `CreateDownload` |
 | Downloads | `Download`: 4 parallel files, `.part` files and rename, size and sha256 checks, files already present are skipped, fresh links when they expire, retries, progress, cancel. `Install`: the same into the shared library folder. |
 | Generation | `GenerationModels` (with a purpose hint such as `"sfz-player"`), `CreateGeneration`, `GetGeneration` (poll), `ListGenerations` (with the daily limits), `DeleteGeneration`, `DownloadGenerationAudio` (fresh link when it expired). Needs the `generate` scope. |
+| Kits | The pads instrument's kits (`kits.h`): `ListKits` (the user's or public ones), `GetKit` (pads as the site's KitData JSON, with the sounds it uses), `CreateKit`, `UpdateKit`, `DeleteKit`, `KitPageUrl`. They call `/v1/kits`; until the public API has kit routes, public and unlisted kits are read from the site's own routes and the rest answers the error code `kits_unavailable`. |
 | Safety | Manifest paths are checked and cleaned (`LocalRelPath`, `SafeJoin`); nothing is written outside the target folder. |
 | Low level | `Call` for any other `/v1` endpoint, `AccessToken`, a pluggable `HttpTransport` and `TokenStore` |
 

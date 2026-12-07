@@ -18,6 +18,7 @@ add_library(samplecloud STATIC
     include/samplecloud/auth.h
     include/samplecloud/client.h
     include/samplecloud/http.h
+    include/samplecloud/kits.h
     include/samplecloud/library.h
     include/samplecloud/models.h
     include/samplecloud/paths.h
@@ -28,6 +29,7 @@ add_library(samplecloud STATIC
     src/common.cpp
     src/download.cpp
     src/json_util.h
+    src/kits.cpp
     src/library.cpp
     src/models.cpp
     src/paths.cpp

@@ -7,6 +7,7 @@
 #include "unicode.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -471,6 +472,14 @@ Result<json> Client::Call(const std::string& method, const std::string& path, co
             if (!token) return token.error();
             rq.headers.emplace_back("Authorization", "Bearer " + *token);
         }
+        else if (auth == Auth::Optional)
+        {
+            auto token = AccessToken(false);
+            if (token)
+                rq.headers.emplace_back("Authorization", "Bearer " + *token);
+            else if (token.error().kind != Error::Kind::NotSignedIn)
+                return token.error();
+        }
 
         auto resp = m_cfg.transport->Send(rq);
         if (!resp)
@@ -485,7 +494,7 @@ Result<json> Client::Call(const std::string& method, const std::string& path, co
             return resp.error();
         }
         const int status = resp->status;
-        if (status == 401 && auth == Auth::Required && !authRetried)
+        if (status == 401 && auth != Auth::None && !authRetried)
         {
             authRetried = true;
             auto token = AccessToken(true);
@@ -719,6 +728,117 @@ Result<void> Client::DownloadGenerationAudio(const Generation& generation, const
         }
         return {};
     }
+}
+
+// --- kits ----------------------------------------------------------------------------------------
+// The public API's /v1/kits first. Until the API has kit routes, reading public and unlisted kits
+// uses the site's own routes (/_api/kits, anonymous, the same JSON); the rest answers
+// "kits_unavailable".
+
+namespace
+{
+/// A 404 or 405 from a kit route: either the kit is not there or the API has no kit routes yet.
+bool MaybeNoRoute(const Error& e) { return e.kind == Error::Kind::Api && (e.status == 404 || e.status == 405); }
+
+Error KitsUnavailable()
+{
+    Error e = Error::Make(Error::Kind::Api, "sample.cloud's public API has no kit routes yet: kits can't be listed or saved from here",
+                          "kits_unavailable");
+    e.status = 404;
+    return e;
+}
+
+json KitBody(const KitInput& in, bool partial)
+{
+    json b = json::object();
+    if (!partial || !in.title.empty()) b["title"] = in.title;
+    if (!partial || !in.visibility.empty()) b["visibility"] = in.visibility;
+    if (!partial || !in.data.is_null()) b["data"] = in.data;
+    if (in.description) b["description"] = *in.description;
+    return b;
+}
+
+bool ValidKitId(const std::string& id)
+{
+    if (id.empty() || id.size() > 64) return false;
+    for (unsigned char c : id)
+        if (!std::isalnum(c) && c != '_') return false;
+    return true;
+}
+} // namespace
+
+Result<json> Client::SiteGet(const std::string& path, const std::vector<std::pair<std::string, std::string>>& query)
+{
+    HttpRequest rq;
+    rq.method = "GET";
+    rq.url = m_authBase + path;
+    std::vector<std::pair<std::string, std::string>> q;
+    for (const auto& kv : query)
+        if (!kv.second.empty()) q.push_back(kv);
+    if (!q.empty()) rq.url += "?" + FormEncode(q);
+    rq.headers = BaseHeaders();
+    auto resp = m_cfg.transport->Send(rq);
+    if (!resp) return resp.error();
+    if (!resp->IsSuccess()) return ApiError(*resp);
+    json j = json::parse(resp->body, nullptr, false);
+    if (j.is_discarded()) return Error::Make(Error::Kind::Parse, "the response is not JSON", "bad_response");
+    return j;
+}
+
+Result<std::vector<KitSummary>> Client::ListKits(const KitQuery& query, int* nextOffset)
+{
+    const bool mine = query.scope == "mine";
+    const std::vector<std::pair<std::string, std::string>> q = {
+        {"scope", mine ? "mine" : "public"},
+        {"limit", std::to_string(std::clamp(query.limit, 1, 100))},
+        {"offset", query.offset > 0 ? std::to_string(query.offset) : std::string()},
+    };
+    auto j = Call("GET", "/v1/kits", q, nullptr, mine ? Auth::Required : Auth::Optional);
+    if (!j && MaybeNoRoute(j.error()))
+    {
+        if (mine) return KitsUnavailable();
+        j = SiteGet("/_api/kits", q);
+    }
+    if (!j) return j.error();
+    std::vector<KitSummary> out;
+    if (const auto* data = detail::Field(*j, "data"); data && data->is_array())
+        for (const auto& item : *data) out.push_back(ParseKitSummary(item));
+    if (nextOffset) *nextOffset = int(detail::Int(*j, "next_offset", -1));
+    return out;
+}
+
+Result<Kit> Client::GetKit(const std::string& id)
+{
+    if (!ValidKitId(id)) return Error::Make(Error::Kind::InvalidArgument, "not a kit id: " + id, "invalid_argument");
+    auto j = Call("GET", "/v1/kits/" + id, {}, nullptr, Auth::Optional);
+    if (!j && MaybeNoRoute(j.error())) j = SiteGet("/_api/kits/" + id, {});
+    if (!j) return j.error();
+    return ParseKit(*j);
+}
+
+Result<std::string> Client::CreateKit(const KitInput& input)
+{
+    auto j = Call("POST", "/v1/kits", {}, KitBody(input, false), Auth::Required, NewIdempotencyKey());
+    if (!j) return MaybeNoRoute(j.error()) ? KitsUnavailable() : j.error();
+    const std::string id = detail::Str(*j, "id");
+    if (id.empty()) return Error::Make(Error::Kind::Parse, "the server did not return the kit's id", "bad_response");
+    return id;
+}
+
+Result<void> Client::UpdateKit(const std::string& id, const KitInput& input)
+{
+    if (!ValidKitId(id)) return Error::Make(Error::Kind::InvalidArgument, "not a kit id: " + id, "invalid_argument");
+    auto j = Call("PATCH", "/v1/kits/" + id, {}, KitBody(input, true), Auth::Required);
+    if (!j) return MaybeNoRoute(j.error()) && j.error().code == "http_404" ? KitsUnavailable() : j.error();
+    return {};
+}
+
+Result<void> Client::DeleteKit(const std::string& id)
+{
+    if (!ValidKitId(id)) return Error::Make(Error::Kind::InvalidArgument, "not a kit id: " + id, "invalid_argument");
+    auto j = Call("DELETE", "/v1/kits/" + id, {}, nullptr, Auth::Required);
+    if (!j) return j.error();
+    return {};
 }
 
 } // namespace samplecloud

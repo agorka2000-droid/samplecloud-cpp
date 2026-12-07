@@ -4,6 +4,7 @@
 #include "samplecloud/auth.h"
 #include "samplecloud/client.h"
 #include "samplecloud/http.h"
+#include "samplecloud/kits.h"
 #include "samplecloud/library.h"
 #include "samplecloud/models.h"
 #include "samplecloud/paths.h"

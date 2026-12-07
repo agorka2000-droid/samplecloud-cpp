@@ -562,3 +562,103 @@ TEST("generation: audio download, with a fresh link when it expired")
     CHECK(!std::filesystem::exists(std::filesystem::path(file).concat(".part")));
     std::filesystem::remove_all(file.parent_path());
 }
+
+// --- kits ----------------------------------------------------------------------------------------
+
+namespace
+{
+const char* kKitJson = R"({"id":"kit_01TEST","object":"kit","title":"Boom","description":null,"visibility":"unlisted",
+ "owner":{"id":"usr_1","name":"Oleg","handle":"oleg"},"pad_count":1,"created_at":"2026-12-01T00:00:00.000Z","updated_at":"2026-12-02T00:00:00.000Z",
+ "data":{"version":1,"volume":0.8,"bpm":96,"seq":{"length":16,"swing":50,"steps":{}},"banks":[]},
+ "sounds":{"ast_A":{"id":"ast_A","title":"Kick","status":"published","pack":{"slug":"p","title":"Pack"},"publisher":"Pub","instruments":["Kick"],
+   "sample_type":"loop","duration_ms":2000,"bpm":90,"key":"Am","audio":"https://cdn/a.flac","preview":"https://cdn/a.mp3","size_bytes":1234},"ast_B":null},
+ "unavailable":{"ast_B":{"reason":"sign_in"}},"editable":false})";
+}
+
+TEST("kits: a kit is read from /v1/kits, or from the site while the API has no kit routes")
+{
+    Env env;
+    env.http->On(std::string("GET ") + kApi + "/v1/kits/kit_01TEST", Json(404, R"({"title":"Not Found","status":404})"));
+    env.http->On(std::string("GET ") + kAuth + "/_api/kits/kit_01TEST", Json(200, kKitJson));
+    Client client(env.Config());
+    auto kit = client.GetKit("kit_01TEST");
+    REQUIRE(kit);
+    CHECK_EQ(kit->summary.title, "Boom");
+    CHECK_EQ(kit->summary.owner.handle, "oleg");
+    CHECK_EQ(kit->summary.visibility, "unlisted");
+    CHECK(kit->data["bpm"].get<int>() == 96);
+    REQUIRE(kit->sounds.count("ast_A") == 1);
+    REQUIRE(kit->sounds["ast_A"].has_value());
+    CHECK_EQ(kit->sounds["ast_A"]->title, "Kick");
+    CHECK(kit->sounds["ast_A"]->bpm == 90);
+    CHECK_EQ(kit->sounds["ast_A"]->audioUrl, "https://cdn/a.flac");
+    CHECK(!kit->sounds["ast_B"].has_value());
+    CHECK_EQ(kit->unavailable["ast_B"], "sign_in");
+    // anonymous: no token was sent anywhere
+    for (const auto& rq : env.http->Requests()) CHECK(Header(rq, "Authorization").empty());
+    CHECK_EQ(KitPageUrl(client.AuthBase(), "kit_01TEST"), "https://sample.cloud/pads?kit=kit_01TEST");
+    CHECK(!client.GetKit("../x"));
+}
+
+TEST("kits: the user's kits and saving use /v1/kits with the token")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("GET ") + kApi + "/v1/kits",
+                 Json(200, R"({"object":"list","data":[{"id":"kit_1","title":"A","visibility":"private","owner":{"id":"usr_1","name":"O"},"pad_count":3}],"next_offset":null})"));
+    env.http->On(std::string("POST ") + kApi + "/v1/kits", Json(201, R"({"id":"kit_2"})"));
+    env.http->On(std::string("PATCH ") + kApi + "/v1/kits/kit_2", Json(200, R"({"id":"kit_2"})"));
+    Client client(env.Config());
+    KitQuery q;
+    q.scope = "mine";
+    int next = 0;
+    auto list = client.ListKits(q, &next);
+    REQUIRE(list);
+    REQUIRE(list->size() == 1);
+    CHECK_EQ((*list)[0].title, "A");
+    CHECK((*list)[0].padCount == 3);
+    CHECK(next == -1);
+    CHECK(env.http->Requests().back().url.find("scope=mine") != std::string::npos);
+    CHECK_EQ(Header(env.http->Requests().back(), "Authorization"), "Bearer sc_at_old");
+
+    KitInput in;
+    in.title = "New";
+    in.visibility = "private";
+    in.data = {{"version", 1}};
+    auto id = client.CreateKit(in);
+    REQUIRE(id);
+    CHECK_EQ(*id, "kit_2");
+    const auto post = env.http->Requests().back();
+    const auto body = nlohmann::json::parse(post.body);
+    CHECK_EQ(body["title"].get<std::string>(), "New");
+    CHECK(body["data"]["version"].get<int>() == 1);
+    CHECK(!Header(post, "Idempotency-Key").empty());
+
+    KitInput rename;
+    rename.title = "Renamed";
+    REQUIRE(client.UpdateKit("kit_2", rename));
+    const auto patch = nlohmann::json::parse(env.http->Requests().back().body);
+    CHECK(patch.size() == 1);
+    CHECK_EQ(patch["title"].get<std::string>(), "Renamed");
+}
+
+TEST("kits: without kit routes in the API, saving says kits_unavailable")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("POST ") + kApi + "/v1/kits", Json(404, R"({"title":"Not Found","status":404})"));
+    env.http->On(std::string("GET ") + kApi + "/v1/kits", Json(404, R"({"title":"Not Found","status":404})"));
+    Client client(env.Config());
+    KitInput in;
+    in.title = "x";
+    in.visibility = "private";
+    in.data = nlohmann::json::object();
+    auto id = client.CreateKit(in);
+    REQUIRE(!id);
+    CHECK(id.error().Is("kits_unavailable"));
+    KitQuery mine;
+    mine.scope = "mine";
+    auto list = client.ListKits(mine);
+    REQUIRE(!list);
+    CHECK(list.error().Is("kits_unavailable"));
+}

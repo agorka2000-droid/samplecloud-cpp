@@ -21,6 +21,7 @@
 
 #include "samplecloud/auth.h"
 #include "samplecloud/http.h"
+#include "samplecloud/kits.h"
 #include "samplecloud/library.h"
 #include "samplecloud/models.h"
 #include "samplecloud/result.h"
@@ -186,11 +187,24 @@ public:
     Result<void> DownloadGenerationAudio(const Generation& generation, const std::filesystem::path& file,
                                          const std::atomic<bool>* cancel = nullptr);
 
+    // --- kits of the pads instrument (samplecloud/kits.h) ---------------------------------
+    /// Kits: the user's own ("mine", needs a session) or everybody's public ones.
+    Result<std::vector<KitSummary>> ListKits(const KitQuery& query, int* nextOffset = nullptr);
+    /// One kit with its pads and sounds: the user's own, or any unlisted or public one. Signed in,
+    /// the user's private kits and sounds open too.
+    Result<Kit> GetKit(const std::string& id);
+    /// Saves a new kit of the user's; returns its id.
+    Result<std::string> CreateKit(const KitInput& input);
+    /// Saves over a kit of the user's (Api error 403 for someone else's).
+    Result<void> UpdateKit(const std::string& id, const KitInput& input);
+    Result<void> DeleteKit(const std::string& id);
+
     // --- low level -----------------------------------------------------------------------
     enum class Auth
     {
         None,     ///< anonymous
         Required, ///< Bearer token; NotSignedIn error without a session
+        Optional, ///< Bearer token when signed in, anonymous otherwise
     };
     /// Any /v1 call. `path` starts with "/v1/". body: JSON for POST/PUT/PATCH (null = none).
     Result<nlohmann::json> Call(const std::string& method, const std::string& path,
@@ -207,6 +221,8 @@ private:
     Result<OAuthReply> OAuthPost(const std::string& path, const std::vector<std::pair<std::string, std::string>>& form);
     Result<void> StoreTokenReply(const nlohmann::json& j);
     Result<std::string> RefreshLocked(bool force);
+    /// Anonymous GET of a site route (AuthBase() + path), for the interim kit fallback.
+    Result<nlohmann::json> SiteGet(const std::string& path, const std::vector<std::pair<std::string, std::string>>& query);
     Headers BaseHeaders() const;
     int64_t Now() const;
     bool Sleep(int ms, const std::atomic<bool>* cancel) const;
