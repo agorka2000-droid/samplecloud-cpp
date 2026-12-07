@@ -85,6 +85,11 @@ struct Asset
     int64_t downloadSizeBytes = 0;
 
     std::string previewMp3Url;     ///< public, no token needed
+    /// The lossless web copy (FLAC) a player loads to play the sound in full; public, no token
+    /// needed. Every published sample has one; empty for other kinds.
+    std::string webAudioUrl;
+    std::string webAudioFormat;    ///< "flac"
+    int64_t webAudioSizeBytes = 0;
     std::string waveformPeaksUrl;  ///< public JSON with peaks
     std::string artworkUrl;        ///< may be inherited from the pack
     std::string publishedAt;
@@ -134,6 +139,7 @@ struct AssetQuery
     /// them; the same facet: any.
     std::vector<std::string> attributes;
     bool includeFacets = false; ///< fill Page::facets
+    bool webAudioOnly = false;  ///< only assets with a web copy (webAudioUrl) to play in full
     std::string sort;       ///< "relevance", "newest", "title", "popular", "pack_order", ...
     std::optional<double> bpmMin, bpmMax;
     std::string key;        ///< "Am"

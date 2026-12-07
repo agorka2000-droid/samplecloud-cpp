@@ -539,6 +539,7 @@ Result<Page<Asset>> Client::SearchAssets(const AssetQuery& query)
         {"tag", Join(query.tags)},
         {"attribute", Join(query.attributes)},
         {"include", query.includeFacets ? "facets" : ""},
+        {"web_audio", query.webAudioOnly ? "true" : ""},
         {"sort", query.sort},
         {"bpm_min", query.bpmMin ? FormatNumber(*query.bpmMin) : std::string()},
         {"bpm_max", query.bpmMax ? FormatNumber(*query.bpmMax) : std::string()},
@@ -731,23 +732,9 @@ Result<void> Client::DownloadGenerationAudio(const Generation& generation, const
 }
 
 // --- kits ----------------------------------------------------------------------------------------
-// The public API's /v1/kits first. Until the API has kit routes, reading public and unlisted kits
-// uses the site's own routes (/_api/kits, anonymous, the same JSON); the rest answers
-// "kits_unavailable".
 
 namespace
 {
-/// A 404 or 405 from a kit route: either the kit is not there or the API has no kit routes yet.
-bool MaybeNoRoute(const Error& e) { return e.kind == Error::Kind::Api && (e.status == 404 || e.status == 405); }
-
-Error KitsUnavailable()
-{
-    Error e = Error::Make(Error::Kind::Api, "sample.cloud's public API has no kit routes yet: kits can't be listed or saved from here",
-                          "kits_unavailable");
-    e.status = 404;
-    return e;
-}
-
 json KitBody(const KitInput& in, bool partial)
 {
     json b = json::object();
@@ -758,32 +745,32 @@ json KitBody(const KitInput& in, bool partial)
     return b;
 }
 
-bool ValidKitId(const std::string& id)
+bool ValidId(const std::string& id)
 {
     if (id.empty() || id.size() > 64) return false;
     for (unsigned char c : id)
         if (!std::isalnum(c) && c != '_') return false;
     return true;
 }
-} // namespace
 
-Result<json> Client::SiteGet(const std::string& path, const std::vector<std::pair<std::string, std::string>>& query)
+Error NotAnId(const std::string& what, const std::string& id)
 {
-    HttpRequest rq;
-    rq.method = "GET";
-    rq.url = m_authBase + path;
-    std::vector<std::pair<std::string, std::string>> q;
-    for (const auto& kv : query)
-        if (!kv.second.empty()) q.push_back(kv);
-    if (!q.empty()) rq.url += "?" + FormEncode(q);
-    rq.headers = BaseHeaders();
-    auto resp = m_cfg.transport->Send(rq);
-    if (!resp) return resp.error();
-    if (!resp->IsSuccess()) return ApiError(*resp);
-    json j = json::parse(resp->body, nullptr, false);
-    if (j.is_discarded()) return Error::Make(Error::Kind::Parse, "the response is not JSON", "bad_response");
-    return j;
+    return Error::Make(Error::Kind::InvalidArgument, "not " + what + " id: " + id, "invalid_argument");
 }
+
+std::string AudioContentType(const std::filesystem::path& file)
+{
+    std::string ext = PathToUtf8(file.extension());
+    for (auto& c : ext) c = char(std::tolower((unsigned char)c));
+    if (ext == ".wav") return "audio/wav";
+    if (ext == ".aif" || ext == ".aiff") return "audio/aiff";
+    if (ext == ".flac") return "audio/flac";
+    if (ext == ".mp3") return "audio/mpeg";
+    if (ext == ".ogg") return "audio/ogg";
+    if (ext == ".m4a") return "audio/mp4";
+    return "application/octet-stream";
+}
+} // namespace
 
 Result<std::vector<KitSummary>> Client::ListKits(const KitQuery& query, int* nextOffset)
 {
@@ -794,11 +781,6 @@ Result<std::vector<KitSummary>> Client::ListKits(const KitQuery& query, int* nex
         {"offset", query.offset > 0 ? std::to_string(query.offset) : std::string()},
     };
     auto j = Call("GET", "/v1/kits", q, nullptr, mine ? Auth::Required : Auth::Optional);
-    if (!j && MaybeNoRoute(j.error()))
-    {
-        if (mine) return KitsUnavailable();
-        j = SiteGet("/_api/kits", q);
-    }
     if (!j) return j.error();
     std::vector<KitSummary> out;
     if (const auto* data = detail::Field(*j, "data"); data && data->is_array())
@@ -809,9 +791,8 @@ Result<std::vector<KitSummary>> Client::ListKits(const KitQuery& query, int* nex
 
 Result<Kit> Client::GetKit(const std::string& id)
 {
-    if (!ValidKitId(id)) return Error::Make(Error::Kind::InvalidArgument, "not a kit id: " + id, "invalid_argument");
+    if (!ValidId(id)) return NotAnId("a kit", id);
     auto j = Call("GET", "/v1/kits/" + id, {}, nullptr, Auth::Optional);
-    if (!j && MaybeNoRoute(j.error())) j = SiteGet("/_api/kits/" + id, {});
     if (!j) return j.error();
     return ParseKit(*j);
 }
@@ -819,7 +800,7 @@ Result<Kit> Client::GetKit(const std::string& id)
 Result<std::string> Client::CreateKit(const KitInput& input)
 {
     auto j = Call("POST", "/v1/kits", {}, KitBody(input, false), Auth::Required, NewIdempotencyKey());
-    if (!j) return MaybeNoRoute(j.error()) ? KitsUnavailable() : j.error();
+    if (!j) return j.error();
     const std::string id = detail::Str(*j, "id");
     if (id.empty()) return Error::Make(Error::Kind::Parse, "the server did not return the kit's id", "bad_response");
     return id;
@@ -827,18 +808,94 @@ Result<std::string> Client::CreateKit(const KitInput& input)
 
 Result<void> Client::UpdateKit(const std::string& id, const KitInput& input)
 {
-    if (!ValidKitId(id)) return Error::Make(Error::Kind::InvalidArgument, "not a kit id: " + id, "invalid_argument");
+    if (!ValidId(id)) return NotAnId("a kit", id);
     auto j = Call("PATCH", "/v1/kits/" + id, {}, KitBody(input, true), Auth::Required);
-    if (!j) return MaybeNoRoute(j.error()) && j.error().code == "http_404" ? KitsUnavailable() : j.error();
+    if (!j) return j.error();
     return {};
 }
 
 Result<void> Client::DeleteKit(const std::string& id)
 {
-    if (!ValidKitId(id)) return Error::Make(Error::Kind::InvalidArgument, "not a kit id: " + id, "invalid_argument");
+    if (!ValidId(id)) return NotAnId("a kit", id);
     auto j = Call("DELETE", "/v1/kits/" + id, {}, nullptr, Auth::Required);
     if (!j) return j.error();
     return {};
+}
+
+Result<KitUpload> Client::GetKitUpload(const std::string& id)
+{
+    if (!ValidId(id)) return NotAnId("an upload", id);
+    auto j = Call("GET", "/v1/kits/uploads/" + id, {}, nullptr, Auth::Required);
+    if (!j) return j.error();
+    return ParseKitUpload(*j);
+}
+
+Result<KitUpload> Client::UploadKitSound(const std::filesystem::path& file, bool rightsConfirmed,
+                                         const std::atomic<bool>* cancel, int timeoutSeconds)
+{
+    if (!rightsConfirmed)
+        return Error::Make(Error::Kind::InvalidArgument,
+                           "the user has to confirm they made the sound or may share it", "rights_required");
+    std::string bytes;
+    {
+        std::ifstream in(file, std::ios::binary);
+        if (!in) return Error::Make(Error::Kind::Io, "cannot read " + PathToUtf8(file), "io");
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        if (in.bad()) return Error::Make(Error::Kind::Io, "cannot read " + PathToUtf8(file), "io");
+    }
+    if (bytes.empty()) return Error::Make(Error::Kind::InvalidArgument, PathToUtf8(file.filename()) + " is empty", "invalid_argument");
+
+    // 1. Ask for a place to put the file.
+    const json body = {{"filename", PathToUtf8(file.filename())},
+                       {"content_type", AudioContentType(file)},
+                       {"size_bytes", int64_t(bytes.size())},
+                       {"rights", true}};
+    auto created = Call("POST", "/v1/kits/uploads", {}, body, Auth::Required, NewIdempotencyKey());
+    if (!created) return created.error();
+    KitUpload up = ParseKitUpload(*created);
+    const std::string putUrl = detail::Str(*created, "put_url");
+    if (!ValidId(up.id) || putUrl.empty())
+        return Error::Make(Error::Kind::Parse, "the server did not say where to upload the file", "bad_response");
+
+    // 2. Put it there (a signed storage URL: no token, only the headers the server gave).
+    HttpRequest put;
+    put.method = "PUT";
+    put.url = putUrl;
+    if (const auto* h = detail::Field(*created, "headers"); h && h->is_object())
+        for (auto it = h->begin(); it != h->end(); ++it)
+            if (it.value().is_string()) put.headers.emplace_back(it.key(), it.value().get<std::string>());
+    put.body = std::move(bytes);
+    put.timeoutSeconds = 120;
+    auto putResp = m_cfg.transport->Send(put, cancel);
+    if (!putResp) return putResp.error();
+    if (!putResp->IsSuccess())
+    {
+        Error e = Error::Make(Error::Kind::Api, "HTTP " + std::to_string(putResp->status) + " uploading the file", "upload_failed");
+        e.status = putResp->status;
+        return e;
+    }
+
+    // 3. Tell the server, then wait until it has made a sound of it.
+    auto done = Call("POST", "/v1/kits/uploads/" + up.id + "/complete", {}, json::object(), Auth::Required, NewIdempotencyKey());
+    if (!done) return done.error();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(timeoutSeconds, 1));
+    for (int wait = 500;; wait = std::min(wait * 2, 3000))
+    {
+        auto st = GetKitUpload(up.id);
+        if (!st) return st.error();
+        st->usedBytes = st->usedBytes ? st->usedBytes : up.usedBytes;
+        st->quotaBytes = st->quotaBytes ? st->quotaBytes : up.quotaBytes;
+        if (!st->assetId.empty() && (st->status == "ready" || st->status.empty())) return *st;
+        if (st->status == "failed")
+            return Error::Make(Error::Kind::Api, st->error.empty() ? "the server could not use the file" : st->error, "upload_failed");
+        if (std::chrono::steady_clock::now() >= deadline)
+        {
+            Error e = Error::Make(Error::Kind::Api, "the upload is still being processed", "upload_pending");
+            e.body = {{"upload_id", up.id}};
+            return e;
+        }
+        if (!Sleep(wait, cancel)) return Error::Make(Error::Kind::Cancelled, "cancelled", "cancelled");
+    }
 }
 
 } // namespace samplecloud

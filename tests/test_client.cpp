@@ -6,6 +6,7 @@
 #include "samplecloud/client.h"
 
 #include <filesystem>
+#include <fstream>
 
 using namespace samplecloud;
 using sctest::FakeTransport;
@@ -255,6 +256,7 @@ TEST("search: query parameters and parsing")
         "attribution":"Felt Piano by X, CC BY 4.0","tags":["soft"],"instruments":[{"slug":"piano","name":"Piano"}],
         "sample":null,"program":{"program_type":"keygroup","format":"sfz","zone_count":88},"download_size_bytes":123456789,
         "previews":{"mp3":"https://files.sample.cloud/p/a.mp3","waveform_peaks":null},
+        "web_audio":{"url":"https://files.sample.cloud/p/web.flac","format":"flac","size_bytes":2048},
         "artwork":{"url":"https://files.sample.cloud/p/art.jpg"}}]})"));
     Client client(env.Config());
     AssetQuery q;
@@ -263,6 +265,7 @@ TEST("search: query parameters and parsing")
     q.instruments = {"piano", "keys"};
     q.bpmMin = 90;
     q.limit = 500;
+    q.webAudioOnly = true;
     auto page = client.SearchAssets(q);
     REQUIRE(page);
     const auto rq = env.http->Requests().back();
@@ -271,6 +274,7 @@ TEST("search: query parameters and parsing")
     CHECK(rq.url.find("instrument=piano%2Ckeys") != std::string::npos);
     CHECK(rq.url.find("bpm_min=90") != std::string::npos);
     CHECK(rq.url.find("limit=100") != std::string::npos);
+    CHECK(rq.url.find("web_audio=true") != std::string::npos);
     CHECK(rq.url.find("genre=") == std::string::npos); // empty parameters are left out
     CHECK(Header(rq, "Authorization").empty());        // the catalog is anonymous
     CHECK(page->hasMore);
@@ -289,6 +293,9 @@ TEST("search: query parameters and parsing")
     CHECK_EQ(a.instruments.at(0), "piano");
     CHECK_EQ(a.previewMp3Url, "https://files.sample.cloud/p/a.mp3");
     CHECK(a.waveformPeaksUrl.empty());
+    CHECK_EQ(a.webAudioUrl, "https://files.sample.cloud/p/web.flac");
+    CHECK_EQ(a.webAudioFormat, "flac");
+    CHECK(a.webAudioSizeBytes == 2048);
     CHECK_EQ(a.artworkUrl, "https://files.sample.cloud/p/art.jpg");
     CHECK_EQ(a.publisherName, "Publisher");
 }
@@ -575,11 +582,10 @@ const char* kKitJson = R"({"id":"kit_01TEST","object":"kit","title":"Boom","desc
  "unavailable":{"ast_B":{"reason":"sign_in"}},"editable":false})";
 }
 
-TEST("kits: a kit is read from /v1/kits, or from the site while the API has no kit routes")
+TEST("kits: a public or unlisted kit is read from /v1/kits without a token")
 {
     Env env;
-    env.http->On(std::string("GET ") + kApi + "/v1/kits/kit_01TEST", Json(404, R"({"title":"Not Found","status":404})"));
-    env.http->On(std::string("GET ") + kAuth + "/_api/kits/kit_01TEST", Json(200, kKitJson));
+    env.http->On(std::string("GET ") + kApi + "/v1/kits/kit_01TEST", Json(200, kKitJson));
     Client client(env.Config());
     auto kit = client.GetKit("kit_01TEST");
     REQUIRE(kit);
@@ -642,23 +648,83 @@ TEST("kits: the user's kits and saving use /v1/kits with the token")
     CHECK_EQ(patch["title"].get<std::string>(), "Renamed");
 }
 
-TEST("kits: without kit routes in the API, saving says kits_unavailable")
+TEST("kits: a missing kit is an API error, not a fallback")
+{
+    Env env;
+    env.http->On(std::string("GET ") + kApi + "/v1/kits/kit_X", Json(404, R"({"title":"Not Found","status":404})"));
+    Client client(env.Config());
+    auto kit = client.GetKit("kit_X");
+    REQUIRE(!kit);
+    CHECK(kit.error().status == 404);
+    CHECK(env.http->Count("GET " + std::string(kAuth)) == 0);
+}
+
+TEST("kits: an own sound is uploaded, put to storage, completed and waited for")
 {
     Env env;
     env.SignedIn();
-    env.http->On(std::string("POST ") + kApi + "/v1/kits", Json(404, R"({"title":"Not Found","status":404})"));
-    env.http->On(std::string("GET ") + kApi + "/v1/kits", Json(404, R"({"title":"Not Found","status":404})"));
+    const auto dir = std::filesystem::temp_directory_path() / "sc_kit_upload_test";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "My Kick.wav";
+    {
+        std::ofstream(file, std::ios::binary) << "RIFFxxxxWAVE";
+    }
+    env.http->On(std::string("POST ") + kApi + "/v1/kits/uploads",
+                 Json(200, R"({"id":"upl_1","put_url":"https://storage.example/k/u/upl_1/My%20Kick.wav?sig=1","headers":{"Content-Type":"audio/wav"},"used_bytes":12,"quota_bytes":1000})"));
+    env.http->On("PUT https://storage.example/k/u/upl_1/My%20Kick.wav", Json(200, ""));
+    env.http->On(std::string("POST ") + kApi + "/v1/kits/uploads/upl_1/complete", Json(200, R"({"id":"upl_1","status":"processing"})"));
+    env.http->On(std::string("GET ") + kApi + "/v1/kits/uploads/upl_1", Json(200, R"({"id":"upl_1","status":"processing"})"));
+    env.http->On(std::string("GET ") + kApi + "/v1/kits/uploads/upl_1", Json(200, R"({"id":"upl_1","status":"ready","asset_id":"ast_MINE"})"));
     Client client(env.Config());
-    KitInput in;
-    in.title = "x";
-    in.visibility = "private";
-    in.data = nlohmann::json::object();
-    auto id = client.CreateKit(in);
-    REQUIRE(!id);
-    CHECK(id.error().Is("kits_unavailable"));
-    KitQuery mine;
-    mine.scope = "mine";
-    auto list = client.ListKits(mine);
-    REQUIRE(!list);
-    CHECK(list.error().Is("kits_unavailable"));
+
+    auto refused = client.UploadKitSound(file, false);
+    REQUIRE(!refused);
+    CHECK(refused.error().Is("rights_required"));
+    CHECK(env.http->Requests().empty());
+
+    auto up = client.UploadKitSound(file, true);
+    REQUIRE(up);
+    CHECK_EQ(up->assetId, "ast_MINE");
+    CHECK_EQ(up->status, "ready");
+    CHECK(up->quotaBytes == 1000);
+    const auto rqs = env.http->Requests();
+    const auto create = nlohmann::json::parse(rqs[0].body);
+    CHECK_EQ(create["filename"].get<std::string>(), "My Kick.wav");
+    CHECK_EQ(create["content_type"].get<std::string>(), "audio/wav");
+    CHECK(create["size_bytes"].get<int>() == 12);
+    CHECK(create["rights"].get<bool>());
+    CHECK_EQ(Header(rqs[0], "Authorization"), "Bearer sc_at_old");
+    CHECK_EQ(rqs[1].method, "PUT");
+    CHECK_EQ(rqs[1].body, "RIFFxxxxWAVE");
+    CHECK_EQ(Header(rqs[1], "Content-Type"), "audio/wav");
+    CHECK(Header(rqs[1], "Authorization").empty()); // the token never goes to storage
+    CHECK_EQ(rqs[2].url, std::string(kApi) + "/v1/kits/uploads/upl_1/complete");
+    std::filesystem::remove_all(dir);
+}
+
+TEST("kits: a failed upload says why")
+{
+    Env env;
+    env.SignedIn();
+    const auto dir = std::filesystem::temp_directory_path() / "sc_kit_upload_test2";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "x.wav";
+    {
+        std::ofstream(file, std::ios::binary) << "RIFF";
+    }
+    env.http->On(std::string("POST ") + kApi + "/v1/kits/uploads", Json(200, R"({"id":"upl_2","put_url":"https://storage.example/upl_2","headers":{}})"));
+    env.http->On("PUT https://storage.example/upl_2", Json(200, ""));
+    env.http->On(std::string("POST ") + kApi + "/v1/kits/uploads/upl_2/complete", Json(200, "{}"));
+    env.http->On(std::string("GET ") + kApi + "/v1/kits/uploads/upl_2", Json(200, R"({"id":"upl_2","status":"failed","error":"not audio"})"));
+    Client client(env.Config());
+    auto up = client.UploadKitSound(file, true);
+    REQUIRE(!up);
+    CHECK(up.error().Is("upload_failed"));
+    CHECK_EQ(up.error().message, "not audio");
+
+    env.http->OnFn(std::string("POST ") + kApi + "/v1/kits/uploads", [](const samplecloud::HttpRequest&) { return Json(413, R"({"title":"Content Too Large","status":413,"detail":"Your uploaded sounds may take 100 MB"})"); });
+    auto full = client.UploadKitSound(file, true);
+    REQUIRE(!full);
+    CHECK(full.error().status == 413);
+    std::filesystem::remove_all(dir);
 }

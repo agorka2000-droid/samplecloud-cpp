@@ -198,6 +198,17 @@ public:
     /// Saves over a kit of the user's (Api error 403 for someone else's).
     Result<void> UpdateKit(const std::string& id, const KitInput& input);
     Result<void> DeleteKit(const std::string& id);
+    /// Uploads a sound of the user's own for their kits (needs a confirmed email; the site's
+    /// quota applies): asks for an upload, PUTs the file, completes it and waits up to
+    /// `timeoutSeconds` until the server has made an asset of it. Put the returned assetId on a
+    /// pad; the sound stays unlisted and plays only in kits that use it. rightsConfirmed: the user
+    /// said they made the sound or may share it (the call refuses without). Errors: Api 413 over
+    /// the quota or the size limit, 403 without a confirmed email, 422 not an audio file,
+    /// "upload_failed", "upload_pending" (Error::body["upload_id"] for GetKitUpload).
+    Result<KitUpload> UploadKitSound(const std::filesystem::path& file, bool rightsConfirmed,
+                                     const std::atomic<bool>* cancel = nullptr, int timeoutSeconds = 120);
+    /// The state of an upload: "awaiting_upload", "uploaded", "processing", "ready" or "failed".
+    Result<KitUpload> GetKitUpload(const std::string& id);
 
     // --- low level -----------------------------------------------------------------------
     enum class Auth
@@ -221,8 +232,6 @@ private:
     Result<OAuthReply> OAuthPost(const std::string& path, const std::vector<std::pair<std::string, std::string>>& form);
     Result<void> StoreTokenReply(const nlohmann::json& j);
     Result<std::string> RefreshLocked(bool force);
-    /// Anonymous GET of a site route (AuthBase() + path), for the interim kit fallback.
-    Result<nlohmann::json> SiteGet(const std::string& path, const std::vector<std::pair<std::string, std::string>>& query);
     Headers BaseHeaders() const;
     int64_t Now() const;
     bool Sleep(int ms, const std::atomic<bool>* cancel) const;

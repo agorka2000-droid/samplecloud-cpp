@@ -79,6 +79,10 @@ Asset ParseAsset(const json& j)
     const json& previews = Obj(j, "previews");
     a.previewMp3Url = Str(previews, "mp3");
     a.waveformPeaksUrl = Str(previews, "waveform_peaks");
+    const json& web = Obj(j, "web_audio");
+    a.webAudioUrl = Str(web, "url");
+    a.webAudioFormat = Str(web, "format");
+    a.webAudioSizeBytes = Int(web, "size_bytes");
     if (const auto* art = Field(j, "artwork")) a.artworkUrl = ImageUrl(*art);
     a.publishedAt = Str(j, "published_at");
     return a;

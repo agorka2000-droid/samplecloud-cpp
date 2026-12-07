@@ -79,4 +79,17 @@ std::string KitPageUrl(const std::string& siteBase, const std::string& kitId)
     return base + "/pads?kit=" + kitId;
 }
 
+KitUpload ParseKitUpload(const json& j)
+{
+    KitUpload u;
+    u.raw = j;
+    u.id = Str(j, "id");
+    u.status = Str(j, "status");
+    u.error = Str(j, "error");
+    u.assetId = Str(j, "asset_id");
+    u.usedBytes = Int(j, "used_bytes");
+    u.quotaBytes = Int(j, "quota_bytes");
+    return u;
+}
+
 } // namespace samplecloud
