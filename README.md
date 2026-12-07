@@ -24,6 +24,7 @@ may still change.
 | Catalog (anonymous) | `SearchAssets` (text, kind, pack, instruments, genres, moods, attributes, tags, BPM, key, sort, cursor paging, facet counts), `GetAsset`, `ListPacks`, `GetPack`, `GetTaxonomy` (filter terms) |
 | Account and library | `Me`, `Library` (paged), `Acquire` (with the terms-acceptance step), `CreateDownload` |
 | Downloads | `Download`: 4 parallel files, `.part` files and rename, size and sha256 checks, files already present are skipped, fresh links when they expire, retries, progress, cancel. `Install`: the same into the shared library folder. |
+| Generation | `GenerationModels` (with a purpose hint such as `"sfz-player"`), `CreateGeneration`, `GetGeneration` (poll), `ListGenerations` (with the daily limits), `DeleteGeneration`, `DownloadGenerationAudio` (fresh link when it expired). Needs the `generate` scope. |
 | Safety | Manifest paths are checked and cleaned (`LocalRelPath`, `SafeJoin`); nothing is written outside the target folder. |
 | Low level | `Call` for any other `/v1` endpoint, `AccessToken`, a pluggable `HttpTransport` and `TokenStore` |
 

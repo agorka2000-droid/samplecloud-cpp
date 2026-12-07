@@ -457,3 +457,108 @@ TEST("file token store round trip")
     CHECK(store->Remove("http://127.0.0.1:3001"));
     CHECK(!std::filesystem::exists(file)); // the last session removes the file
 }
+
+TEST("generation: models, create, poll, list, delete")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("GET ") + kApi + "/v1/generation-models", Json(200, R"({"object":"list","data":[
+      {"id":"sa3-sfx","label":"One-shot","name":"Stable Audio 3 Medium","description":"Drum hits","music":false,"lyrics":false,
+       "seconds":{"min":0.5,"max":11,"default":2},"license":{"name":"L","url":"https://x","note":"n"},"examples":["Punchy kick"]},
+      {"id":"ace-vocal","label":"Vocals","name":"ACE-Step 1.5","description":"","music":true,"lyrics":true,
+       "seconds":{"min":10,"max":60,"default":15},"license":{"name":"MIT","url":"https://y","note":""},"examples":[]}]})"));
+    env.http->On(std::string("POST ") + kApi + "/v1/generations", Json(201, R"({"id":"gen_1","object":"generation","model":"sa3-sfx",
+      "model_label":"One-shot","model_name":"Stable Audio 3 Medium","prompt":"Punchy kick","params":{"seconds":2},"seed":null,
+      "status":"queued","error":null,"queue_position":2,"progress":null,"duration_ms":null,"sample_rate":null,"size_bytes":null,
+      "result":{},"audio_url":null,"asset_id":null,"publish":null,"created_at":"2026-12-07T10:00:00.000Z","finished_at":null})"));
+    env.http->On(std::string("GET ") + kApi + "/v1/generations/gen_1", Json(200, R"({"id":"gen_1","object":"generation","model":"sa3-sfx",
+      "prompt":"Punchy kick","params":{"seconds":2},"seed":77,"status":"running","queue_position":null,
+      "progress":{"elapsed_ms":3000,"typical_ms":9000},"audio_url":null})"));
+    env.http->On(std::string("GET ") + kApi + "/v1/generations", Json(200, R"({"object":"list","data":[{"id":"gen_1","status":"done",
+      "audio_url":"https://files.sample.cloud/g/1.wav","duration_ms":2000,"sample_rate":48000,"size_bytes":384044}],
+      "usage":{"used_today":3,"daily_limit":40,"pending":1,"max_pending":3}})"));
+    env.http->On(std::string("DELETE ") + kApi + "/v1/generations/gen_1", Json(204, ""));
+    Client client(env.Config());
+
+    auto models = client.GenerationModels("sfz-player");
+    REQUIRE(models);
+    CHECK(env.http->Requests().back().url.find("for=sfz-player") != std::string::npos);
+    CHECK(Header(env.http->Requests().back(), "Authorization").empty()); // the list is anonymous
+    REQUIRE(models->size() == 2);
+    CHECK_EQ((*models)[0].minSeconds, 0.5);
+    CHECK_EQ((*models)[0].defaultSeconds, 2.0);
+    CHECK_EQ((*models)[0].examples.at(0), "Punchy kick");
+    CHECK((*models)[1].music && (*models)[1].lyrics);
+    CHECK(client.GenerationModels());
+    CHECK(env.http->Requests().back().url.find("for=") == std::string::npos);
+
+    GenerationRequest rq;
+    rq.model = "sa3-sfx";
+    rq.prompt = "Punchy kick";
+    rq.seconds = 2;
+    auto g = client.CreateGeneration(rq);
+    REQUIRE(g);
+    const auto post = env.http->Requests().back();
+    CHECK(!Header(post, "Idempotency-Key").empty());
+    const auto body = nlohmann::json::parse(post.body);
+    CHECK_EQ(body.at("model").get<std::string>(), "sa3-sfx");
+    CHECK_EQ(body.at("seconds").get<double>(), 2.0);
+    CHECK(!body.contains("bpm") && !body.contains("key") && !body.contains("seed") && !body.contains("lyrics"));
+    CHECK(g->Pending());
+    CHECK_EQ(g->queuePosition, 2);
+    CHECK(!g->seed);
+
+    rq.model = "ace-vocal";
+    rq.bpm = 90;
+    rq.keyTonic = "A";
+    rq.keyScale = "minor";
+    rq.timeSignature = "4";
+    rq.lyrics = "la la";
+    rq.seed = 5;
+    CHECK(client.CreateGeneration(rq));
+    const auto music = nlohmann::json::parse(env.http->Requests().back().body);
+    CHECK_EQ(music.at("bpm").get<int>(), 90);
+    CHECK_EQ(music.at("key").at("scale").get<std::string>(), "minor");
+    CHECK_EQ(music.at("time_signature").get<std::string>(), "4");
+    CHECK_EQ(music.at("seed").get<int64_t>(), int64_t(5));
+
+    auto polled = client.GetGeneration("gen_1");
+    REQUIRE(polled);
+    CHECK_EQ(polled->status, "running");
+    CHECK_EQ(polled->elapsedMs, int64_t(3000));
+    CHECK_EQ(polled->typicalMs, int64_t(9000));
+    CHECK(polled->seed && *polled->seed == 77);
+    CHECK_EQ(polled->seconds, 2.0);
+
+    auto list = client.ListGenerations(500);
+    REQUIRE(list);
+    CHECK(env.http->Requests().back().url.find("limit=50") != std::string::npos);
+    REQUIRE(list->items.size() == 1);
+    CHECK(list->items[0].Done());
+    CHECK_EQ(list->items[0].sampleRate, 48000);
+    CHECK_EQ(list->usage.dailyLimit, 40);
+    CHECK_EQ(list->usage.maxPending, 3);
+
+    CHECK(client.DeleteGeneration("gen_1"));
+}
+
+TEST("generation: audio download, with a fresh link when it expired")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On("GET https://files.sample.cloud/g/old.wav", Json(403, "expired"));
+    env.http->On("GET https://files.sample.cloud/g/new.wav", Json(200, "RIFF....WAVE"));
+    env.http->On(std::string("GET ") + kApi + "/v1/generations/gen_2",
+                 Json(200, R"({"id":"gen_2","status":"done","audio_url":"https://files.sample.cloud/g/new.wav"})"));
+    Client client(env.Config());
+    Generation g;
+    g.id = "gen_2";
+    g.status = "done";
+    g.audioUrl = "https://files.sample.cloud/g/old.wav";
+    const auto file = std::filesystem::temp_directory_path() / "samplecloud_test_gen" / "gen_2.wav";
+    std::filesystem::remove_all(file.parent_path());
+    REQUIRE(client.DownloadGenerationAudio(g, file));
+    CHECK_EQ(std::filesystem::file_size(file), uintmax_t(12));
+    CHECK(!std::filesystem::exists(std::filesystem::path(file).concat(".part")));
+    std::filesystem::remove_all(file.parent_path());
+}

@@ -169,6 +169,23 @@ public:
     /// and records the result in state.json.
     Result<InstallResult> Install(const Target& target, LocalLibrary& library, const DownloadOptions& options);
 
+    // --- generation (needs the "generate" scope and a confirmed account email) ---------------
+    /// The models that are on now; anonymous. `purpose` says what the sounds are for ("sfz-player"):
+    /// the server may leave out models that make no sense there. Empty = all.
+    Result<std::vector<GenerationModel>> GenerationModels(const std::string& purpose = {});
+    /// Queues a generation; poll GetGeneration until it is no longer Pending(). Over the daily or
+    /// queue limit: Api error with status 429 and code "daily_limit" or "busy".
+    Result<Generation> CreateGeneration(const GenerationRequest& request);
+    Result<Generation> GetGeneration(const std::string& id);
+    /// The newest generations (limit 1..50) and the account's limits.
+    Result<GenerationList> ListGenerations(int limit = 20);
+    /// Deletes a finished or failed generation and its audio (409 while running or once published).
+    Result<void> DeleteGeneration(const std::string& id);
+    /// Downloads the WAV of a finished generation to `file` (through a .part file). Fails with
+    /// "expired_link" when the link in `generation` has expired: get the generation again.
+    Result<void> DownloadGenerationAudio(const Generation& generation, const std::filesystem::path& file,
+                                         const std::atomic<bool>* cancel = nullptr);
+
     // --- low level -----------------------------------------------------------------------
     enum class Auth
     {

@@ -257,8 +257,77 @@ struct DownloadManifest
     nlohmann::json raw;
 };
 
+// --- generation (GET /v1/generation-models, /v1/generations) -------------------------------------
+
+/// A model sounds can be generated with.
+struct GenerationModel
+{
+    std::string id;    ///< "moss-sfx"
+    std::string label; ///< what the user picks: "Sound effect", "One-shot"
+    std::string name;  ///< "MOSS-SoundEffect v2.0"
+    std::string description;
+    bool music = false;  ///< takes bpm, key and time signature
+    bool lyrics = false; ///< sings words; GenerationRequest::lyrics is required
+    double minSeconds = 1, maxSeconds = 30, defaultSeconds = 5;
+    std::string licenseName, licenseUrl, licenseNote;
+    std::vector<std::string> examples; ///< prompt ideas
+    nlohmann::json raw;
+};
+
+struct GenerationRequest
+{
+    std::string model;
+    std::string prompt; ///< 3..300 characters, English
+    double seconds = 5; ///< within the model's range
+    // music models only; empty / 0 = the model chooses
+    int bpm = 0;               ///< 40..220
+    std::string keyTonic;      ///< "C", "C#", "Db", ... "B"
+    std::string keyScale;      ///< "major" or "minor" (with keyTonic)
+    std::string timeSignature; ///< "2", "3", "4" or "6"
+    std::string lyrics;        ///< for models with lyrics
+    std::optional<int64_t> seed; ///< the same seed and request give the same sound; empty = random
+};
+
+struct Generation
+{
+    std::string id; ///< "gen_..."
+    std::string model, modelLabel, modelName;
+    std::string prompt;
+    double seconds = 0;          ///< as requested
+    std::optional<int64_t> seed; ///< the seed used, once known
+    std::string status;          ///< "queued", "running", "done", "failed", "expired"
+    std::string error;           ///< why it failed
+    int queuePosition = 0;       ///< while queued: 1 = next; 0 = unknown
+    int64_t elapsedMs = -1, typicalMs = -1; ///< while running: time so far, how long runs usually take (-1 = unknown)
+    int64_t durationMs = 0;
+    int sampleRate = 0;
+    int64_t sizeBytes = 0;
+    std::string audioUrl; ///< WAV, signed, valid for an hour; get the generation again for a fresh link
+    std::string assetId;  ///< the library sound, once published
+    std::string createdAt;
+    nlohmann::json raw;
+
+    bool Done() const { return status == "done"; }
+    /// Queued or running: poll again.
+    bool Pending() const { return status == "queued" || status == "running"; }
+};
+
+struct GenerationUsage
+{
+    int usedToday = 0, dailyLimit = 0; ///< generations started in the last 24 hours, and the limit
+    int pending = 0, maxPending = 0;   ///< queued or running now, and the limit
+};
+
+struct GenerationList
+{
+    std::vector<Generation> items; ///< newest first
+    GenerationUsage usage;
+};
+
 // Parsers, public for hosts that call the API through their own code. They never throw: missing
 // or mistyped fields stay empty.
+GenerationModel ParseGenerationModel(const nlohmann::json& j);
+Generation ParseGeneration(const nlohmann::json& j);
 Asset ParseAsset(const nlohmann::json& j);
 Pack ParsePack(const nlohmann::json& j);
 TaxonomyFacet ParseTaxonomyFacet(const nlohmann::json& j);

@@ -145,6 +145,57 @@ User ParseUser(const json& j)
     return u;
 }
 
+GenerationModel ParseGenerationModel(const json& j)
+{
+    GenerationModel m;
+    m.raw = j;
+    m.id = Str(j, "id");
+    m.label = Str(j, "label");
+    m.name = Str(j, "name");
+    m.description = Str(j, "description");
+    m.music = Bool(j, "music");
+    m.lyrics = Bool(j, "lyrics");
+    const json& s = Obj(j, "seconds");
+    m.minSeconds = Num(s, "min", 1);
+    m.maxSeconds = Num(s, "max", 30);
+    m.defaultSeconds = Num(s, "default", m.minSeconds);
+    const json& l = Obj(j, "license");
+    m.licenseName = Str(l, "name");
+    m.licenseUrl = Str(l, "url");
+    m.licenseNote = Str(l, "note");
+    m.examples = Strings(j, "examples");
+    return m;
+}
+
+Generation ParseGeneration(const json& j)
+{
+    Generation g;
+    g.raw = j;
+    g.id = Str(j, "id");
+    g.model = Str(j, "model");
+    g.modelLabel = Str(j, "model_label");
+    g.modelName = Str(j, "model_name");
+    g.prompt = Str(j, "prompt");
+    g.seconds = Num(Obj(j, "params"), "seconds");
+    if (const auto* seed = Field(j, "seed"); seed && seed->is_number()) g.seed = Int(j, "seed");
+    g.status = Str(j, "status");
+    g.error = Str(j, "error");
+    g.queuePosition = int(Int(j, "queue_position"));
+    if (Field(j, "progress"))
+    {
+        const json& p = Obj(j, "progress");
+        g.elapsedMs = Int(p, "elapsed_ms", -1);
+        g.typicalMs = Int(p, "typical_ms", -1);
+    }
+    g.durationMs = Int(j, "duration_ms");
+    g.sampleRate = int(Int(j, "sample_rate"));
+    g.sizeBytes = Int(j, "size_bytes");
+    g.audioUrl = Str(j, "audio_url");
+    g.assetId = Str(j, "asset_id");
+    g.createdAt = Str(j, "created_at");
+    return g;
+}
+
 Entitlement ParseEntitlement(const json& j, const std::string& siteBase)
 {
     Entitlement e;

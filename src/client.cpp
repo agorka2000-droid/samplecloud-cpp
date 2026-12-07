@@ -1,6 +1,7 @@
 // Client: requests, OAuth device flow, token refresh, catalog and library calls.
 
 #include "samplecloud/client.h"
+#include "samplecloud/paths.h"
 
 #include "json_util.h"
 #include "unicode.h"
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <random>
 #include <thread>
 
@@ -607,6 +609,116 @@ Result<DownloadManifest> Client::CreateDownload(const Target& target)
     auto j = Call("POST", "/v1/downloads", {}, TargetBody(target), Auth::Required);
     if (!j) return j.error();
     return ParseManifest(*j);
+}
+
+// --- generation ----------------------------------------------------------------------------------
+
+Result<std::vector<GenerationModel>> Client::GenerationModels(const std::string& purpose)
+{
+    auto j = Call("GET", "/v1/generation-models", {{"for", purpose}}, nullptr, Auth::None);
+    if (!j) return j.error();
+    std::vector<GenerationModel> out;
+    if (const auto* data = detail::Field(*j, "data"); data && data->is_array())
+        for (const auto& m : *data) out.push_back(ParseGenerationModel(m));
+    return out;
+}
+
+Result<Generation> Client::CreateGeneration(const GenerationRequest& request)
+{
+    json body = {{"model", request.model}, {"prompt", request.prompt}, {"seconds", request.seconds}};
+    if (request.bpm > 0) body["bpm"] = request.bpm;
+    if (!request.keyTonic.empty()) body["key"] = {{"tonic", request.keyTonic}, {"scale", request.keyScale.empty() ? "major" : request.keyScale}};
+    if (!request.timeSignature.empty()) body["time_signature"] = request.timeSignature;
+    if (!request.lyrics.empty()) body["lyrics"] = request.lyrics;
+    if (request.seed) body["seed"] = *request.seed;
+    auto j = Call("POST", "/v1/generations", {}, body, Auth::Required, NewIdempotencyKey());
+    if (!j) return j.error();
+    return ParseGeneration(*j);
+}
+
+Result<Generation> Client::GetGeneration(const std::string& id)
+{
+    if (id.empty()) return Error::Make(Error::Kind::InvalidArgument, "empty generation id", "invalid_id");
+    auto j = Call("GET", "/v1/generations/" + UrlEncode(id), {}, nullptr, Auth::Required);
+    if (!j) return j.error();
+    return ParseGeneration(*j);
+}
+
+Result<GenerationList> Client::ListGenerations(int limit)
+{
+    auto j = Call("GET", "/v1/generations", {{"limit", std::to_string(std::clamp(limit, 1, 50))}}, nullptr, Auth::Required);
+    if (!j) return j.error();
+    GenerationList list;
+    if (const auto* data = detail::Field(*j, "data"); data && data->is_array())
+        for (const auto& g : *data) list.items.push_back(ParseGeneration(g));
+    const json& u = detail::Obj(*j, "usage");
+    list.usage.usedToday = int(detail::Int(u, "used_today"));
+    list.usage.dailyLimit = int(detail::Int(u, "daily_limit"));
+    list.usage.pending = int(detail::Int(u, "pending"));
+    list.usage.maxPending = int(detail::Int(u, "max_pending"));
+    return list;
+}
+
+Result<void> Client::DeleteGeneration(const std::string& id)
+{
+    if (id.empty()) return Error::Make(Error::Kind::InvalidArgument, "empty generation id", "invalid_id");
+    auto j = Call("DELETE", "/v1/generations/" + UrlEncode(id), {}, nullptr, Auth::Required);
+    if (!j) return j.error();
+    return {};
+}
+
+Result<void> Client::DownloadGenerationAudio(const Generation& generation, const std::filesystem::path& file, const std::atomic<bool>* cancel)
+{
+    namespace fs = std::filesystem;
+    std::string url = generation.audioUrl;
+    std::error_code ec;
+    if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
+    fs::path part = file;
+    part += ".part";
+    for (int attempt = 0;; ++attempt)
+    {
+        if (url.empty() || attempt > 0)
+        {
+            // no link yet, or it expired: the generation again gives a fresh one
+            auto g = GetGeneration(generation.id);
+            if (!g) return g.error();
+            if (!g->Done() || g->audioUrl.empty())
+                return Error::Make(Error::Kind::InvalidArgument, "the generation has no audio (" + g->status + ")", "no_audio");
+            url = g->audioUrl;
+        }
+        std::ofstream out(part, std::ios::binary | std::ios::trunc);
+        if (!out) return Error::Make(Error::Kind::Io, "cannot write " + PathToUtf8(part), "io");
+        HttpRequest rq;
+        rq.url = url;
+        rq.headers = {{"User-Agent", m_userAgent}};
+        rq.timeoutSeconds = 60;
+        auto resp = m_cfg.transport->Execute(
+            rq,
+            [&](const char* data, size_t n) {
+                out.write(data, std::streamsize(n));
+                return bool(out);
+            },
+            cancel);
+        out.close();
+        if (!resp || !resp->IsSuccess() || out.fail())
+        {
+            fs::remove(part, ec);
+            if (!resp) return resp.error();
+            if (out.fail()) return Error::Make(Error::Kind::Io, "cannot write " + PathToUtf8(part) + " (disk full?)", "io");
+            if ((resp->status == 403 || resp->status == 410) && attempt == 0) continue; // the link expired
+            Error e = Error::Make(Error::Kind::Api, "HTTP " + std::to_string(resp->status) + " for the audio", "http_" + std::to_string(resp->status));
+            e.status = resp->status;
+            return e;
+        }
+        fs::rename(part, file, ec);
+        if (ec)
+        {
+            fs::remove(file, ec);
+            fs::rename(part, file, ec);
+            if (ec) return Error::Make(Error::Kind::Io, "cannot write " + PathToUtf8(file), "io");
+        }
+        return {};
+    }
 }
 
 } // namespace samplecloud
