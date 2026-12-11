@@ -274,10 +274,26 @@ struct GenerationModel
     std::string description;
     bool music = false;  ///< takes bpm, key and time signature
     bool lyrics = false; ///< sings words; GenerationRequest::lyrics is required
+    /// makes a playable instrument, one note per zone; GenerationRequest::zones is required and
+    /// "{note}" in the prompt becomes each zone's note ("C4"). Listed for the "sfz-player" purpose
+    bool instrument = false;
     double minSeconds = 1, maxSeconds = 30, defaultSeconds = 5;
     std::string licenseName, licenseUrl, licenseNote;
     std::vector<std::string> examples; ///< prompt ideas
     nlohmann::json raw;
+};
+
+/// The zones of an instrument (GenerationModel::instrument). Each zone counts as one generation
+/// against the daily limit; takes and round robins are free.
+struct GenerationZones
+{
+    int low = 36, high = 84; ///< MIDI notes of the lowest and highest zone (C4 = 60)
+    int step = 3;            ///< keys between zones, 1..12
+    int candidates = 4;      ///< takes per zone (1..8); the one most like the other zones is kept
+    int roundRobins = 1;     ///< versions of each zone's note, 1..4 (1 = none)
+
+    /// How many zones, and so generations, this makes
+    int Count() const { return high < low || step < 1 ? 0 : (high - low) / step + 1; }
 };
 
 struct GenerationRequest
@@ -292,6 +308,19 @@ struct GenerationRequest
     std::string timeSignature; ///< "2", "3", "4" or "6"
     std::string lyrics;        ///< for models with lyrics
     std::optional<int64_t> seed; ///< the same seed and request give the same sound; empty = random
+    std::optional<GenerationZones> zones; ///< for an instrument model
+};
+
+/// A zone of a finished instrument
+struct GenerationZone
+{
+    int key = 60;           ///< the MIDI note it was made at: pitch_keycenter
+    std::string note;       ///< "C4"
+    int lokey = 0, hikey = 127; ///< the keys it covers
+    int cents = 0;          ///< how far the note is off: tune by minus this
+    int64_t seed = 0;
+    double distanceDb = 0;  ///< timbre distance to the other zones
+    std::vector<std::string> audioUrls; ///< the note, then its round robins; signed, valid for an hour
 };
 
 struct Generation
@@ -305,11 +334,13 @@ struct Generation
     std::string error;           ///< why it failed
     int queuePosition = 0;       ///< while queued: 1 = next; 0 = unknown
     int64_t elapsedMs = -1, typicalMs = -1; ///< while running: time so far, how long runs usually take (-1 = unknown)
+    int progressDone = -1, progressTotal = -1; ///< a running instrument: takes made so far, and in all (-1 = unknown)
     int64_t durationMs = 0;
     int sampleRate = 0;
     int64_t sizeBytes = 0;
     std::string audioUrl; ///< WAV, signed, valid for an hour; get the generation again for a fresh link
     std::string assetId;  ///< the library sound, once published
+    std::vector<GenerationZone> zones; ///< a finished instrument; empty for a single sound
     std::string createdAt;
     nlohmann::json raw;
 

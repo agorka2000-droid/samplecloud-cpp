@@ -570,6 +570,51 @@ TEST("generation: audio download, with a fresh link when it expired")
     std::filesystem::remove_all(file.parent_path());
 }
 
+TEST("generation: an instrument's zones, progress and zone files")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("POST ") + kApi + "/v1/generations", Json(201, R"({"id":"gen_3","status":"running",
+      "progress":{"elapsed_ms":5000,"typical_ms":20000,"done":4,"total":16}})"));
+    env.http->On(std::string("GET ") + kApi + "/v1/generations/gen_3", Json(200, R"({"id":"gen_3","status":"done","model":"sa3-instrument",
+      "zones":[{"key":36,"note":"C2","lokey":0,"hikey":37,"cents":-8,"seed":7242,"distance_db":4.4,
+                "audio_urls":["https://files.sample.cloud/g/36-1.wav","https://files.sample.cloud/g/36-2.wav"]},
+               {"key":39,"note":"D#2","lokey":38,"hikey":127,"cents":2,"seed":9242,"distance_db":3.2,
+                "audio_urls":["https://files.sample.cloud/g/39-1.wav"]}]})"));
+    env.http->On("GET https://files.sample.cloud/g/36-2.wav", Json(200, "RIFF....WAVE"));
+    Client client(env.Config());
+
+    GenerationRequest rq;
+    rq.model = "sa3-instrument";
+    rq.prompt = "Organ note {note}";
+    rq.seconds = 4;
+    rq.zones = GenerationZones{36, 39, 3, 4, 2};
+    CHECK_EQ(rq.zones->Count(), 2);
+    auto g = client.CreateGeneration(rq);
+    REQUIRE(g);
+    const auto body = nlohmann::json::parse(env.http->Requests().back().body);
+    CHECK_EQ(body.at("zones").at("round_robins").get<int>(), 2);
+    CHECK_EQ(body.at("zones").at("low").get<int>(), 36);
+    CHECK_EQ(g->progressDone, 4);
+    CHECK_EQ(g->progressTotal, 16);
+    CHECK(g->zones.empty());
+
+    // the link in the running generation is missing: the done one is fetched for it
+    const auto file = std::filesystem::temp_directory_path() / "samplecloud_test_gen" / "36-2.wav";
+    std::filesystem::remove_all(file.parent_path());
+    REQUIRE(client.DownloadGenerationZone(*g, 0, 1, file));
+    CHECK_EQ(std::filesystem::file_size(file), uintmax_t(12));
+    auto done = client.GetGeneration("gen_3");
+    REQUIRE(done);
+    REQUIRE(done->zones.size() == 2);
+    CHECK_EQ(done->zones[0].note, "C2");
+    CHECK_EQ(done->zones[0].cents, -8);
+    CHECK_EQ(done->zones[1].lokey, 38);
+    CHECK_EQ(done->zones[0].audioUrls.size(), size_t(2));
+    CHECK(!client.DownloadGenerationZone(*done, 1, 1, file)); // zone 1 has no round robin
+    std::filesystem::remove_all(file.parent_path());
+}
+
 // --- kits ----------------------------------------------------------------------------------------
 
 namespace

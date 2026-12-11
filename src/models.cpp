@@ -159,6 +159,7 @@ GenerationModel ParseGenerationModel(const json& j)
     m.description = Str(j, "description");
     m.music = Bool(j, "music");
     m.lyrics = Bool(j, "lyrics");
+    m.instrument = Bool(j, "instrument");
     const json& s = Obj(j, "seconds");
     m.minSeconds = Num(s, "min", 1);
     m.maxSeconds = Num(s, "max", 30);
@@ -190,12 +191,28 @@ Generation ParseGeneration(const json& j)
         const json& p = Obj(j, "progress");
         g.elapsedMs = Int(p, "elapsed_ms", -1);
         g.typicalMs = Int(p, "typical_ms", -1);
+        g.progressDone = int(Int(p, "done", -1));
+        g.progressTotal = int(Int(p, "total", -1));
     }
     g.durationMs = Int(j, "duration_ms");
     g.sampleRate = int(Int(j, "sample_rate"));
     g.sizeBytes = Int(j, "size_bytes");
     g.audioUrl = Str(j, "audio_url");
     g.assetId = Str(j, "asset_id");
+    if (const auto* zones = Field(j, "zones"); zones && zones->is_array())
+        for (const auto& z : *zones)
+        {
+            GenerationZone zone;
+            zone.key = int(Int(z, "key", 60));
+            zone.note = Str(z, "note");
+            zone.lokey = int(Int(z, "lokey", 0));
+            zone.hikey = int(Int(z, "hikey", 127));
+            zone.cents = int(Int(z, "cents"));
+            zone.seed = Int(z, "seed");
+            zone.distanceDb = Num(z, "distance_db");
+            zone.audioUrls = Strings(z, "audio_urls");
+            g.zones.push_back(std::move(zone));
+        }
     g.createdAt = Str(j, "created_at");
     return g;
 }

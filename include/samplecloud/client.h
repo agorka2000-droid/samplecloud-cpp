@@ -186,6 +186,10 @@ public:
     /// "expired_link" when the link in `generation` has expired: get the generation again.
     Result<void> DownloadGenerationAudio(const Generation& generation, const std::filesystem::path& file,
                                          const std::atomic<bool>* cancel = nullptr);
+    /// Downloads one file of a finished instrument: zone `zone`, version `version` (0 = the note,
+    /// 1.. its round robins), getting the generation again when the link has expired.
+    Result<void> DownloadGenerationZone(const Generation& generation, size_t zone, size_t version, const std::filesystem::path& file,
+                                        const std::atomic<bool>* cancel = nullptr);
 
     // --- kits of the pads instrument (samplecloud/kits.h) ---------------------------------
     /// Kits: the user's own ("mine", needs a session) or everybody's public ones.
@@ -235,6 +239,10 @@ private:
     Headers BaseHeaders() const;
     int64_t Now() const;
     bool Sleep(int ms, const std::atomic<bool>* cancel) const;
+    /// A generation's file through a .part file; `urlOf` picks its link, from the generation got
+    /// again when the link has expired.
+    Result<void> DownloadGenerationFile(const Generation& generation, const std::function<std::string(const Generation&)>& urlOf,
+                                        const std::filesystem::path& file, const std::atomic<bool>* cancel);
 
     ClientConfig m_cfg;
     std::string m_apiBase, m_authBase, m_userAgent;

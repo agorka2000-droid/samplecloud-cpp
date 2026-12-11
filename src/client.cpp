@@ -641,6 +641,12 @@ Result<Generation> Client::CreateGeneration(const GenerationRequest& request)
     if (!request.timeSignature.empty()) body["time_signature"] = request.timeSignature;
     if (!request.lyrics.empty()) body["lyrics"] = request.lyrics;
     if (request.seed) body["seed"] = *request.seed;
+    if (request.zones)
+        body["zones"] = {{"low", request.zones->low},
+                         {"high", request.zones->high},
+                         {"step", request.zones->step},
+                         {"candidates", request.zones->candidates},
+                         {"round_robins", request.zones->roundRobins}};
     auto j = Call("POST", "/v1/generations", {}, body, Auth::Required, NewIdempotencyKey());
     if (!j) return j.error();
     return ParseGeneration(*j);
@@ -679,8 +685,26 @@ Result<void> Client::DeleteGeneration(const std::string& id)
 
 Result<void> Client::DownloadGenerationAudio(const Generation& generation, const std::filesystem::path& file, const std::atomic<bool>* cancel)
 {
+    return DownloadGenerationFile(
+        generation, [](const Generation& g) { return g.audioUrl; }, file, cancel);
+}
+
+Result<void> Client::DownloadGenerationZone(const Generation& generation, size_t zone, size_t version, const std::filesystem::path& file,
+                                            const std::atomic<bool>* cancel)
+{
+    return DownloadGenerationFile(
+        generation,
+        [zone, version](const Generation& g) {
+            return zone < g.zones.size() && version < g.zones[zone].audioUrls.size() ? g.zones[zone].audioUrls[version] : std::string();
+        },
+        file, cancel);
+}
+
+Result<void> Client::DownloadGenerationFile(const Generation& generation, const std::function<std::string(const Generation&)>& urlOf,
+                                            const std::filesystem::path& file, const std::atomic<bool>* cancel)
+{
     namespace fs = std::filesystem;
-    std::string url = generation.audioUrl;
+    std::string url = urlOf(generation);
     std::error_code ec;
     if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
     fs::path part = file;
@@ -692,9 +716,8 @@ Result<void> Client::DownloadGenerationAudio(const Generation& generation, const
             // no link yet, or it expired: the generation again gives a fresh one
             auto g = GetGeneration(generation.id);
             if (!g) return g.error();
-            if (!g->Done() || g->audioUrl.empty())
-                return Error::Make(Error::Kind::InvalidArgument, "the generation has no audio (" + g->status + ")", "no_audio");
-            url = g->audioUrl;
+            url = g->Done() ? urlOf(*g) : std::string();
+            if (url.empty()) return Error::Make(Error::Kind::InvalidArgument, "the generation has no such audio (" + g->status + ")", "no_audio");
         }
         std::ofstream out(part, std::ios::binary | std::ios::trunc);
         if (!out) return Error::Make(Error::Kind::Io, "cannot write " + PathToUtf8(part), "io");
