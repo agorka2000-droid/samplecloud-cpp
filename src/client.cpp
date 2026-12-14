@@ -834,6 +834,87 @@ Result<UserPack> Client::CreateMyPack(const std::string& title, const std::strin
     return p;
 }
 
+// --- favorites and ratings ------------------------------------------------------------------
+
+namespace
+{
+bool ValidTargetType(const std::string& t) { return t == "asset" || t == "pack"; }
+} // namespace
+
+Result<std::vector<std::string>> Client::ListFavoriteIds(const std::string& targetType, int max)
+{
+    if (!ValidTargetType(targetType)) return Error::Make(Error::Kind::InvalidArgument, "type must be asset or pack", "bad_type");
+    std::vector<std::string> out;
+    std::string cursor;
+    while (int(out.size()) < max)
+    {
+        std::vector<std::pair<std::string, std::string>> q = {{"type", targetType}, {"limit", "500"}};
+        if (!cursor.empty()) q.push_back({"cursor", cursor});
+        auto j = Call("GET", "/v1/me/favorites", q, nullptr, Auth::Required);
+        if (!j) return j.error();
+        if (const auto* data = detail::Field(*j, "data"); data && data->is_array())
+            for (const auto& f : *data)
+                if (int(out.size()) < max) out.push_back(detail::Str(detail::Obj(f, "target"), "id"));
+        cursor = detail::Str(*j, "next_cursor");
+        if (!detail::Bool(*j, "has_more") || cursor.empty()) break;
+    }
+    return out;
+}
+
+Result<void> Client::SetFavorite(const std::string& targetType, const std::string& id, bool favorite)
+{
+    if (!ValidTargetType(targetType)) return Error::Make(Error::Kind::InvalidArgument, "type must be asset or pack", "bad_type");
+    if (!ValidId(id)) return NotAnId("a sound or pack", id);
+    auto j = Call(favorite ? "PUT" : "DELETE", "/v1/me/favorites/" + targetType + "/" + id, {}, nullptr, Auth::Required);
+    if (!j) return j.error();
+    return {};
+}
+
+Result<std::vector<UserRating>> Client::ListRatings(const std::string& targetType, int vote, int max)
+{
+    if (!ValidTargetType(targetType)) return Error::Make(Error::Kind::InvalidArgument, "type must be asset or pack", "bad_type");
+    std::vector<UserRating> out;
+    std::string cursor;
+    while (int(out.size()) < max)
+    {
+        std::vector<std::pair<std::string, std::string>> q = {{"type", targetType}, {"limit", "500"}};
+        if (vote == 1 || vote == -1) q.push_back({"vote", std::to_string(vote)});
+        if (!cursor.empty()) q.push_back({"cursor", cursor});
+        auto j = Call("GET", "/v1/me/ratings", q, nullptr, Auth::Required);
+        if (!j) return j.error();
+        if (const auto* data = detail::Field(*j, "data"); data && data->is_array())
+            for (const auto& r : *data)
+            {
+                if (int(out.size()) >= max) break;
+                UserRating u;
+                u.targetType = detail::Str(detail::Obj(r, "target"), "type");
+                u.targetId = detail::Str(detail::Obj(r, "target"), "id");
+                u.stars = int(detail::Int(r, "stars"));
+                u.vote = int(detail::Int(r, "vote"));
+                u.updatedAt = detail::Str(r, "updated_at");
+                out.push_back(std::move(u));
+            }
+        cursor = detail::Str(*j, "next_cursor");
+        if (!detail::Bool(*j, "has_more") || cursor.empty()) break;
+    }
+    return out;
+}
+
+Result<RatingResult> Client::SetVote(const std::string& targetType, const std::string& id, int vote)
+{
+    if (!ValidTargetType(targetType)) return Error::Make(Error::Kind::InvalidArgument, "type must be asset or pack", "bad_type");
+    if (!ValidId(id)) return NotAnId("a sound or pack", id);
+    json body = json::object();
+    body["vote"] = vote == 1 || vote == -1 ? json(vote) : json(nullptr);
+    auto j = Call("PUT", "/v1/me/ratings/" + targetType + "/" + id, {}, body, Auth::Required);
+    if (!j) return j.error();
+    RatingResult r;
+    r.stars = int(detail::Int(*j, "stars"));
+    r.vote = int(detail::Int(*j, "vote"));
+    r.likes = int(detail::Int(*j, "likes"));
+    return r;
+}
+
 Result<void> Client::DeleteMyPack(const std::string& id)
 {
     if (!ValidId(id)) return NotAnId("a pack", id);

@@ -679,6 +679,41 @@ TEST("my packs: list, create, add a generation and sounds")
     CHECK(!client.AddToMyPack("../x", {"ast_PRIV"}));
 }
 
+TEST("favorites and votes: list over pages, set, like and dislike")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("GET ") + kApi + "/v1/me/favorites",
+                 Json(200, R"({"object":"list","data":[{"object":"favorite","target":{"type":"asset","id":"ast_F1"},"created_at":"x"},
+                   {"object":"favorite","target":{"type":"asset","id":"ast_F2"},"created_at":"x"}],"has_more":false,"next_cursor":null})"));
+    env.http->On(std::string("PUT ") + kApi + "/v1/me/favorites/asset/ast_F3", Json(204, ""));
+    env.http->On(std::string("DELETE ") + kApi + "/v1/me/favorites/asset/ast_F1", Json(204, ""));
+    env.http->On(std::string("GET ") + kApi + "/v1/me/ratings",
+                 Json(200, R"({"object":"list","data":[{"object":"rating","target":{"type":"asset","id":"ast_D"},"stars":null,"vote":-1,"updated_at":"x"},
+                   {"object":"rating","target":{"type":"asset","id":"ast_L"},"stars":4,"vote":1,"updated_at":"x"}],"has_more":false,"next_cursor":null})"));
+    env.http->On(std::string("PUT ") + kApi + "/v1/me/ratings/asset/ast_L", Json(200, R"({"stars":4,"vote":null,"likes":7})"));
+    Client client(env.Config());
+    auto favs = client.ListFavoriteIds();
+    REQUIRE(favs);
+    REQUIRE(favs->size() == 2);
+    CHECK_EQ((*favs)[1], "ast_F2");
+    CHECK(env.http->Requests().back().url.find("type=asset") != std::string::npos);
+    REQUIRE(client.SetFavorite("asset", "ast_F3", true));
+    REQUIRE(client.SetFavorite("asset", "ast_F1", false));
+    CHECK(!client.SetFavorite("sound", "ast_F1", true));
+    auto rs = client.ListRatings("asset");
+    REQUIRE(rs);
+    REQUIRE(rs->size() == 2);
+    CHECK((*rs)[0].vote == -1 && (*rs)[0].stars == 0);
+    CHECK((*rs)[1].vote == 1 && (*rs)[1].stars == 4);
+    auto v = client.SetVote("asset", "ast_L", 0);
+    REQUIRE(v);
+    CHECK(v->vote == 0 && v->stars == 4 && v->likes == 7);
+    const auto body = nlohmann::json::parse(env.http->Requests().back().body);
+    CHECK(body["vote"].is_null());
+    CHECK(!body.contains("stars")); // the stars stay
+}
+
 // --- kits ----------------------------------------------------------------------------------------
 
 namespace

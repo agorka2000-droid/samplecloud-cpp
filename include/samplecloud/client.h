@@ -159,6 +159,16 @@ public:
     /// Download links for a target the user holds (Api error "not_entitled" otherwise).
     Result<DownloadManifest> CreateDownload(const Target& target);
 
+    /// Favorites: what the user saved for themselves (targetType "asset" or "pack"), newest first,
+    /// up to `max` ids over as many pages as it takes.
+    Result<std::vector<std::string>> ListFavoriteIds(const std::string& targetType = "asset", int max = 1000);
+    Result<void> SetFavorite(const std::string& targetType, const std::string& id, bool favorite);
+    /// The user's ratings; vote 1 or -1 lists only likes or dislikes, 0 all. Up to `max` over pages.
+    Result<std::vector<UserRating>> ListRatings(const std::string& targetType = "asset", int vote = 0, int max = 2000);
+    /// A public like (1), dislike (-1) or none (0) on a public sound or pack; the stars stay. Needs
+    /// a confirmed email (Api error "email_not_verified").
+    Result<RatingResult> SetVote(const std::string& targetType, const std::string& id, int vote);
+
     /// Downloads every file of the target into `folder` (manifest paths below it), skipping files
     /// that are already there with the right size and hash. Fetches a fresh manifest when links
     /// expire. Partial failures are listed in the report; the call fails only if no manifest

@@ -368,6 +368,24 @@ struct GenerationList
     GenerationUsage usage;
 };
 
+/// The user's own rating of a sound or pack (GET /v1/me/ratings): private stars and a public vote.
+struct UserRating
+{
+    std::string targetType; ///< "asset" or "pack"
+    std::string targetId;
+    int stars = 0; ///< 1..5; 0 = none
+    int vote = 0;  ///< 1 like, -1 dislike, 0 none
+    std::string updatedAt;
+};
+
+/// A rating after a change: the user's stars and vote, and the target's public likes now.
+struct RatingResult
+{
+    int stars = 0;
+    int vote = 0;
+    int likes = 0;
+};
+
 /// A pack of the user's own sounds (GET /v1/me/packs): generations, sounds uploaded for kits,
 /// presets. Not part of the catalog; its page is url.
 struct UserPack
