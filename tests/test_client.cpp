@@ -622,7 +622,7 @@ namespace
 const char* kKitJson = R"({"id":"kit_01TEST","object":"kit","title":"Boom","description":null,"visibility":"unlisted",
  "owner":{"id":"usr_1","name":"Oleg","handle":"oleg"},"pad_count":1,"created_at":"2026-12-01T00:00:00.000Z","updated_at":"2026-12-02T00:00:00.000Z",
  "data":{"version":1,"volume":0.8,"bpm":96,"seq":{"length":16,"swing":50,"steps":{}},"banks":[]},
- "sounds":{"ast_A":{"id":"ast_A","title":"Kick","status":"published","pack":{"slug":"p","title":"Pack"},"publisher":"Pub","instruments":["Kick"],
+ "sounds":{"ast_A":{"id":"ast_A","title":"Kick","status":"published","pack":{"slug":"p","title":"Pack"},"publisher":"Pub","instruments":["Kick"],"instrument_paths":["drums/kick"],
    "sample_type":"loop","duration_ms":2000,"bpm":90,"key":"Am","audio":"https://cdn/a.flac","preview":"https://cdn/a.mp3","size_bytes":1234},"ast_B":null},
  "unavailable":{"ast_B":{"reason":"sign_in"}},"editable":false})";
 }
@@ -641,6 +641,7 @@ TEST("kits: a public or unlisted kit is read from /v1/kits without a token")
     REQUIRE(kit->sounds.count("ast_A") == 1);
     REQUIRE(kit->sounds["ast_A"].has_value());
     CHECK_EQ(kit->sounds["ast_A"]->title, "Kick");
+    CHECK_EQ(kit->sounds["ast_A"]->instrumentPaths.at(0), "drums/kick");
     CHECK(kit->sounds["ast_A"]->bpm == 90);
     CHECK_EQ(kit->sounds["ast_A"]->audioUrl, "https://cdn/a.flac");
     CHECK(!kit->sounds["ast_B"].has_value());

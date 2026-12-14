@@ -41,6 +41,7 @@ KitSound ParseKitSound(const json& j)
     s.packTitle = Str(Obj(j, "pack"), "title");
     s.publisher = Str(j, "publisher");
     s.instruments = detail::Strings(j, "instruments");
+    s.instrumentPaths = detail::Strings(j, "instrument_paths");
     s.sampleType = Str(j, "sample_type");
     s.durationMs = Int(j, "duration_ms");
     s.bpm = Num(j, "bpm");

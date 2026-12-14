@@ -49,7 +49,8 @@ struct KitSound
     std::string status;
     std::string packTitle;
     std::string publisher;
-    std::vector<std::string> instruments;
+    std::vector<std::string> instruments;     ///< labels to show ("Kick")
+    std::vector<std::string> instrumentPaths; ///< tag paths ("drums/kick"): what the pad plays, its colour on the site
     std::string sampleType; ///< "loop", "one_shot" or empty
     int64_t durationMs = 0;
     double bpm = 0;  ///< 0 if unknown
