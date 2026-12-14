@@ -615,6 +615,70 @@ TEST("generation: an instrument's zones, progress and zone files")
     std::filesystem::remove_all(file.parent_path());
 }
 
+TEST("generation: a loop of whole bars, its private copy")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("GET ") + kApi + "/v1/generation-models",
+                 Json(200, R"({"object":"list","data":[{"id":"sa3-loop","label":"HQ Loop","name":"SA3","description":"d","music":false,"loop":true,"lyrics":false,
+                   "seconds":{"min":1,"max":60,"default":8},"license":{"name":"L","url":"u","note":"n"},"examples":[]}]})"));
+    env.http->On(std::string("POST ") + kApi + "/v1/generations",
+                 Json(201, R"({"id":"gen_L","object":"generation","model":"sa3-loop","status":"done","params":{"bpm":96,"bars":4,"seconds":10},
+                   "private_asset_id":"ast_PRIV","asset_id":null})"));
+    Client client(env.Config());
+    auto models = client.GenerationModels();
+    REQUIRE(models);
+    CHECK((*models)[0].loop);
+    GenerationRequest rq;
+    rq.model = "sa3-loop";
+    rq.prompt = "dusty boom bap drums";
+    rq.bpm = 96;
+    rq.bars = 4;
+    auto g = client.CreateGeneration(rq);
+    REQUIRE(g);
+    CHECK_EQ(g->privateAssetId, "ast_PRIV");
+    CHECK(g->bpm == 96 && g->bars == 4);
+    const auto body = nlohmann::json::parse(env.http->Requests().back().body);
+    CHECK(body["bars"].get<int>() == 4);
+    CHECK(!body.contains("seconds")); // bars instead of seconds
+}
+
+TEST("my packs: list, create, add a generation and sounds")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("GET ") + kApi + "/v1/me/packs",
+                 Json(200, R"({"object":"list","data":[{"id":"pck_1","object":"user_pack","slug":"u-x-bass","url":"https://sample.cloud/packs/u-x-bass",
+                   "title":"Bass notes","description":null,"visibility":"private","cover":null,"item_count":3,"contains_asset":true}]})"));
+    env.http->On(std::string("POST ") + kApi + "/v1/me/packs",
+                 Json(201, R"({"id":"pck_2","object":"user_pack","slug":"s","url":"u","title":"Sax","visibility":"unlisted","item_count":0})"));
+    env.http->On(std::string("POST ") + kApi + "/v1/me/packs/pck_2/items", Json(200, R"({"added":["ast_PRIV"],"present":[],"skipped":[]})"));
+    Client client(env.Config());
+    auto packs = client.ListMyPacks("ast_PRIV");
+    REQUIRE(packs);
+    REQUIRE(packs->size() == 1);
+    CHECK_EQ((*packs)[0].title, "Bass notes");
+    CHECK((*packs)[0].itemCount == 3);
+    CHECK((*packs)[0].containsAsset);
+    CHECK(env.http->Requests().back().url.find("asset_id=ast_PRIV") != std::string::npos);
+    CHECK_EQ(Header(env.http->Requests().back(), "Authorization"), "Bearer sc_at_old");
+
+    auto made = client.CreateMyPack("Sax", {}, "unlisted");
+    REQUIRE(made);
+    CHECK_EQ(made->id, "pck_2");
+    const auto create = nlohmann::json::parse(env.http->Requests().back().body);
+    CHECK_EQ(create["visibility"].get<std::string>(), "unlisted");
+    CHECK(!create.contains("description"));
+
+    auto added = client.AddGenerationToMyPack("pck_2", "gen_L");
+    REQUIRE(added);
+    CHECK_EQ(added->added.at(0), "ast_PRIV");
+    CHECK_EQ(nlohmann::json::parse(env.http->Requests().back().body)["generation_id"].get<std::string>(), "gen_L");
+    REQUIRE(client.AddToMyPack("pck_2", {"ast_PRIV"}));
+    CHECK(nlohmann::json::parse(env.http->Requests().back().body)["asset_ids"].size() == 1);
+    CHECK(!client.AddToMyPack("../x", {"ast_PRIV"}));
+}
+
 // --- kits ----------------------------------------------------------------------------------------
 
 namespace

@@ -191,6 +191,18 @@ public:
     Result<void> DownloadGenerationZone(const Generation& generation, size_t zone, size_t version, const std::filesystem::path& file,
                                         const std::atomic<bool>* cancel = nullptr);
 
+    // --- the user's own packs (library:read, changes library:write) ---------------------------
+    /// The user's packs, last changed first. With assetId, each says whether that sound is in it.
+    Result<std::vector<UserPack>> ListMyPacks(const std::string& assetId = {});
+    /// visibility: "private", "unlisted" or "public" (sharing needs a confirmed email). At most 100 packs.
+    Result<UserPack> CreateMyPack(const std::string& title, const std::string& description = {},
+                                  const std::string& visibility = "private");
+    Result<void> DeleteMyPack(const std::string& id);
+    /// Adds the user's own sounds (up to 200 ids); others' sounds come back in skipped.
+    Result<UserPackAddResult> AddToMyPack(const std::string& packId, const std::vector<std::string>& assetIds);
+    /// Adds a generation's sound: the published one if there is one, else its private copy.
+    Result<UserPackAddResult> AddGenerationToMyPack(const std::string& packId, const std::string& generationId);
+
     // --- kits of the pads instrument (samplecloud/kits.h) ---------------------------------
     /// Kits: the user's own ("mine", needs a session) or everybody's public ones.
     Result<std::vector<KitSummary>> ListKits(const KitQuery& query, int* nextOffset = nullptr);

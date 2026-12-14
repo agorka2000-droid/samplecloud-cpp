@@ -277,6 +277,8 @@ struct GenerationModel
     /// makes a playable instrument, one note per zone; GenerationRequest::zones is required and
     /// "{note}" in the prompt becomes each zone's note ("C4"). Listed for the "sfz-player" purpose
     bool instrument = false;
+    /// makes loops of whole 4/4 bars: send GenerationRequest::bpm and ::bars instead of seconds
+    bool loop = false;
     double minSeconds = 1, maxSeconds = 30, defaultSeconds = 5;
     std::string licenseName, licenseUrl, licenseNote;
     std::vector<std::string> examples; ///< prompt ideas
@@ -307,6 +309,7 @@ struct GenerationRequest
     std::string keyScale;      ///< "major" or "minor" (with keyTonic)
     std::string timeSignature; ///< "2", "3", "4" or "6"
     std::string lyrics;        ///< for models with lyrics
+    int bars = 0;              ///< loop models: whole 4/4 bars at bpm, sent instead of seconds
     std::optional<int64_t> seed; ///< the same seed and request give the same sound; empty = random
     std::optional<GenerationZones> zones; ///< for an instrument model
 };
@@ -340,6 +343,10 @@ struct Generation
     int64_t sizeBytes = 0;
     std::string audioUrl; ///< WAV, signed, valid for an hour; get the generation again for a fresh link
     std::string assetId;  ///< the library sound, once published
+    /// The result as an unlisted sound of the user, made when the run finishes: a kit can use it
+    /// and it can go into the user's packs without uploading anything.
+    std::string privateAssetId;
+    int bpm = 0, bars = 0; ///< as requested (music and loop models)
     std::vector<GenerationZone> zones; ///< a finished instrument; empty for a single sound
     std::string createdAt;
     nlohmann::json raw;
@@ -361,12 +368,36 @@ struct GenerationList
     GenerationUsage usage;
 };
 
+/// A pack of the user's own sounds (GET /v1/me/packs): generations, sounds uploaded for kits,
+/// presets. Not part of the catalog; its page is url.
+struct UserPack
+{
+    std::string id; ///< "pck_..."
+    std::string slug;
+    std::string url; ///< its page on the site
+    std::string title;
+    std::string description;
+    std::string visibility; ///< "private", "unlisted", "public"; empty when a moderator took it down
+    std::string coverUrl;
+    int itemCount = 0;
+    bool containsAsset = false; ///< with ListMyPacks(assetId): whether that sound is in it
+    std::string createdAt, updatedAt;
+    nlohmann::json raw;
+};
+
+/// What adding sounds to a pack did (asset ids).
+struct UserPackAddResult
+{
+    std::vector<std::string> added, present, skipped; ///< skipped: not the user's own
+};
+
 // Parsers, public for hosts that call the API through their own code. They never throw: missing
 // or mistyped fields stay empty.
 GenerationModel ParseGenerationModel(const nlohmann::json& j);
 Generation ParseGeneration(const nlohmann::json& j);
 Asset ParseAsset(const nlohmann::json& j);
 Pack ParsePack(const nlohmann::json& j);
+UserPack ParseUserPack(const nlohmann::json& j);
 TaxonomyFacet ParseTaxonomyFacet(const nlohmann::json& j);
 User ParseUser(const nlohmann::json& j);
 Entitlement ParseEntitlement(const nlohmann::json& j, const std::string& siteBase);

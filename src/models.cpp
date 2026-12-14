@@ -160,6 +160,7 @@ GenerationModel ParseGenerationModel(const json& j)
     m.music = Bool(j, "music");
     m.lyrics = Bool(j, "lyrics");
     m.instrument = Bool(j, "instrument");
+    m.loop = Bool(j, "loop");
     const json& s = Obj(j, "seconds");
     m.minSeconds = Num(s, "min", 1);
     m.maxSeconds = Num(s, "max", 30);
@@ -199,6 +200,9 @@ Generation ParseGeneration(const json& j)
     g.sizeBytes = Int(j, "size_bytes");
     g.audioUrl = Str(j, "audio_url");
     g.assetId = Str(j, "asset_id");
+    g.privateAssetId = Str(j, "private_asset_id");
+    g.bpm = int(Num(Obj(j, "params"), "bpm"));
+    g.bars = int(Num(Obj(j, "params"), "bars"));
     if (const auto* zones = Field(j, "zones"); zones && zones->is_array())
         for (const auto& z : *zones)
         {
@@ -295,6 +299,24 @@ DownloadManifest ParseManifest(const json& j)
     m.zipFilename = Str(zip, "filename");
     m.zipSizeBytes = Int(zip, "size_bytes");
     return m;
+}
+
+UserPack ParseUserPack(const json& j)
+{
+    UserPack p;
+    p.id = Str(j, "id");
+    p.slug = Str(j, "slug");
+    p.url = Str(j, "url");
+    p.title = Str(j, "title");
+    p.description = Str(j, "description");
+    p.visibility = Str(j, "visibility");
+    if (const auto* c = Field(j, "cover")) p.coverUrl = ImageUrl(*c);
+    p.itemCount = int(Int(j, "item_count"));
+    p.containsAsset = Bool(j, "contains_asset");
+    p.createdAt = Str(j, "created_at");
+    p.updatedAt = Str(j, "updated_at");
+    p.raw = j;
+    return p;
 }
 
 } // namespace samplecloud

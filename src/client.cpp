@@ -635,7 +635,9 @@ Result<std::vector<GenerationModel>> Client::GenerationModels(const std::string&
 
 Result<Generation> Client::CreateGeneration(const GenerationRequest& request)
 {
-    json body = {{"model", request.model}, {"prompt", request.prompt}, {"seconds", request.seconds}};
+    json body = {{"model", request.model}, {"prompt", request.prompt}};
+    if (request.bars > 0) body["bars"] = request.bars; // a loop model: the length comes from bars and bpm
+    else body["seconds"] = request.seconds;
     if (request.bpm > 0) body["bpm"] = request.bpm;
     if (!request.keyTonic.empty()) body["key"] = {{"tonic", request.keyTonic}, {"scale", request.keyScale.empty() ? "major" : request.keyScale}};
     if (!request.timeSignature.empty()) body["time_signature"] = request.timeSignature;
@@ -794,6 +796,68 @@ std::string AudioContentType(const std::filesystem::path& file)
     return "application/octet-stream";
 }
 } // namespace
+
+// --- the user's own packs ------------------------------------------------------------------
+
+namespace
+{
+UserPackAddResult ParseAddResult(const json& j)
+{
+    UserPackAddResult r;
+    r.added = detail::Strings(j, "added");
+    r.present = detail::Strings(j, "present");
+    r.skipped = detail::Strings(j, "skipped");
+    return r;
+}
+} // namespace
+
+Result<std::vector<UserPack>> Client::ListMyPacks(const std::string& assetId)
+{
+    std::vector<std::pair<std::string, std::string>> q;
+    if (!assetId.empty()) q.push_back({"asset_id", assetId});
+    auto j = Call("GET", "/v1/me/packs", q, nullptr, Auth::Required);
+    if (!j) return j.error();
+    std::vector<UserPack> out;
+    if (const auto* data = detail::Field(*j, "data"); data && data->is_array())
+        for (const auto& item : *data) out.push_back(ParseUserPack(item));
+    return out;
+}
+
+Result<UserPack> Client::CreateMyPack(const std::string& title, const std::string& description, const std::string& visibility)
+{
+    json body = {{"title", title}, {"visibility", visibility.empty() ? "private" : visibility}};
+    if (!description.empty()) body["description"] = description;
+    auto j = Call("POST", "/v1/me/packs", {}, body, Auth::Required, NewIdempotencyKey());
+    if (!j) return j.error();
+    UserPack p = ParseUserPack(*j);
+    if (p.id.empty()) return Error::Make(Error::Kind::Parse, "the server did not return the pack's id", "bad_response");
+    return p;
+}
+
+Result<void> Client::DeleteMyPack(const std::string& id)
+{
+    if (!ValidId(id)) return NotAnId("a pack", id);
+    auto j = Call("DELETE", "/v1/me/packs/" + id, {}, nullptr, Auth::Required);
+    if (!j) return j.error();
+    return {};
+}
+
+Result<UserPackAddResult> Client::AddToMyPack(const std::string& packId, const std::vector<std::string>& assetIds)
+{
+    if (!ValidId(packId)) return NotAnId("a pack", packId);
+    auto j = Call("POST", "/v1/me/packs/" + packId + "/items", {}, json{{"asset_ids", assetIds}}, Auth::Required);
+    if (!j) return j.error();
+    return ParseAddResult(*j);
+}
+
+Result<UserPackAddResult> Client::AddGenerationToMyPack(const std::string& packId, const std::string& generationId)
+{
+    if (!ValidId(packId)) return NotAnId("a pack", packId);
+    if (!ValidId(generationId)) return NotAnId("a generation", generationId);
+    auto j = Call("POST", "/v1/me/packs/" + packId + "/items", {}, json{{"generation_id", generationId}}, Auth::Required);
+    if (!j) return j.error();
+    return ParseAddResult(*j);
+}
 
 Result<std::vector<KitSummary>> Client::ListKits(const KitQuery& query, int* nextOffset)
 {
