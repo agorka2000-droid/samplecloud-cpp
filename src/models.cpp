@@ -68,8 +68,15 @@ Asset ParseAsset(const json& j)
     a.bitDepth = int(Int(s, "bit_depth"));
     a.channels = int(Int(s, "channels"));
     const json& music = Obj(s, "music");
-    a.bpm = Num(music, "bpm");
-    a.key = Str(music, "key");
+    // music.tempo {bpm} and music.key {tonic_spelling, scale}; older responses had music.bpm and music.key "Am"
+    a.bpm = Num(Obj(music, "tempo"), "bpm", Num(music, "bpm"));
+    if (const auto* k = Field(music, "key"); k && k->is_object())
+    {
+        const std::string tonic = Str(*k, "tonic_spelling");
+        if (!tonic.empty()) a.key = tonic + (Str(*k, "scale").find("minor") != std::string::npos ? "m" : "");
+    }
+    else
+        a.key = Str(music, "key");
 
     const json& prog = Obj(j, "program");
     a.programType = Str(prog, "program_type");

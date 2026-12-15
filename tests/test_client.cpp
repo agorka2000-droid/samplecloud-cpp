@@ -298,6 +298,28 @@ TEST("search: query parameters and parsing")
     CHECK(a.webAudioSizeBytes == 2048);
     CHECK_EQ(a.artworkUrl, "https://files.sample.cloud/p/art.jpg");
     CHECK_EQ(a.publisherName, "Publisher");
+    CHECK(a.bpm == 0 && a.key.empty());
+}
+
+TEST("search: a loop's tempo and key, in the current and the older shape")
+{
+    Env env;
+    env.http->On(std::string("GET ") + kApi + "/v1/assets", Json(200, R"({"object":"list","has_more":false,"data":[
+      {"id":"ast_1","object":"asset","kind":"sample","title":"Groove","sample":{"sample_type":"loop","duration_ms":8000,
+        "music":{"meter":{"bars":4,"numerator":4,"denominator":4},"tempo":{"bpm":111.5,"source":"editor"},
+                 "key":{"scale":"natural_minor","tonic":9,"tonic_spelling":"A"}}}},
+      {"id":"ast_2","object":"asset","kind":"sample","title":"Old","sample":{"sample_type":"loop","music":{"bpm":96,"key":"F#m"}}},
+      {"id":"ast_3","object":"asset","kind":"sample","title":"Major","sample":{"sample_type":"loop","music":{"key":{"scale":"major","tonic_spelling":"Eb"}}}}]})"));
+    Client client(env.Config());
+    auto page = client.SearchAssets(AssetQuery{});
+    REQUIRE(page);
+    REQUIRE(page->items.size() == 3);
+    CHECK(page->items[0].bpm == 111.5);
+    CHECK_EQ(page->items[0].key, "Am");
+    CHECK(page->items[1].bpm == 96);
+    CHECK_EQ(page->items[1].key, "F#m");
+    CHECK(page->items[2].bpm == 0);
+    CHECK_EQ(page->items[2].key, "Eb");
 }
 
 TEST("search: facet counts and attribute filters")
