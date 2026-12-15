@@ -461,24 +461,26 @@ Result<json> Client::Call(const std::string& method, const std::string& path, co
 
     bool authRetried = false;
     int rateWaits = 0, netRetries = 0;
+    // Optional auth falls back to an anonymous request whenever the token does not work out
+    Auth mode = auth;
     for (;;)
     {
         rq.headers = base;
         if (!body.is_null()) rq.headers.emplace_back("Content-Type", "application/json");
         if (!idempotencyKey.empty()) rq.headers.emplace_back("Idempotency-Key", idempotencyKey);
-        if (auth == Auth::Required)
+        if (mode == Auth::Required)
         {
             auto token = AccessToken(false);
             if (!token) return token.error();
             rq.headers.emplace_back("Authorization", "Bearer " + *token);
         }
-        else if (auth == Auth::Optional)
+        else if (mode == Auth::Optional)
         {
             auto token = AccessToken(false);
             if (token)
                 rq.headers.emplace_back("Authorization", "Bearer " + *token);
-            else if (token.error().kind != Error::Kind::NotSignedIn)
-                return token.error();
+            else
+                mode = Auth::None; // signed out, or the refresh failed: ask as anyone
         }
 
         auto resp = m_cfg.transport->Send(rq);
@@ -494,7 +496,16 @@ Result<json> Client::Call(const std::string& method, const std::string& path, co
             return resp.error();
         }
         const int status = resp->status;
-        if (status == 401 && auth != Auth::None && !authRetried)
+        if (status == 401 && mode == Auth::Optional)
+        {
+            // the server refused the token (expired, revoked): refresh once, then go anonymous
+            if (!authRetried && AccessToken(true))
+                authRetried = true;
+            else
+                mode = Auth::None;
+            continue;
+        }
+        if (status == 401 && mode == Auth::Required && !authRetried)
         {
             authRetried = true;
             auto token = AccessToken(true);
@@ -548,14 +559,15 @@ Result<Page<Asset>> Client::SearchAssets(const AssetQuery& query)
         {"cursor", query.cursor},
     };
     q.insert(q.end(), query.extra.begin(), query.extra.end());
-    auto j = Call("GET", "/v1/assets", q, nullptr, Auth::None);
+    // signed in, staff also see drafts (Asset::IsDraft); the catalog never needs the token
+    auto j = Call("GET", "/v1/assets", q, nullptr, Auth::Optional);
     if (!j) return j.error();
     return ParsePage<Asset>(*j, ParseAsset);
 }
 
 Result<Asset> Client::GetAsset(const std::string& id)
 {
-    auto j = Call("GET", "/v1/assets/" + UrlEncode(id), {}, nullptr, Auth::None);
+    auto j = Call("GET", "/v1/assets/" + UrlEncode(id), {}, nullptr, Auth::Optional);
     if (!j) return j.error();
     return ParseAsset(*j);
 }

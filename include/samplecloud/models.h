@@ -61,6 +61,9 @@ struct Asset
     std::string authorUrl; ///< the author's page at the source (a Freesound profile, ...); may be empty
     std::string sourceUrl; ///< where this file comes from; may be empty
     std::string publisherName;
+    /// "published"; "draft" for sounds not yet published, which only staff see (signed in)
+    std::string status;
+    bool IsDraft() const { return status == "draft"; }
     std::optional<PackRef> pack;
     std::optional<License> license;
     std::string attribution; ///< credit line to show, empty if none is needed

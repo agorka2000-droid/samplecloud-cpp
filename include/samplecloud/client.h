@@ -241,7 +241,7 @@ public:
     {
         None,     ///< anonymous
         Required, ///< Bearer token; NotSignedIn error without a session
-        Optional, ///< Bearer token when signed in, anonymous otherwise
+        Optional, ///< Bearer token when signed in; anonymous when signed out or the token is refused
     };
     /// Any /v1 call. `path` starts with "/v1/". body: JSON for POST/PUT/PATCH (null = none).
     Result<nlohmann::json> Call(const std::string& method, const std::string& path,

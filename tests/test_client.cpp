@@ -326,6 +326,85 @@ TEST("search: facet counts and attribute filters")
     CHECK(env.http->Requests().back().url.find("include=") == std::string::npos);
 }
 
+TEST("catalog signed in: the token goes along, drafts are marked")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("GET ") + kApi + "/v1/assets", Json(200, R"({
+      "object":"list","has_more":false,"next_cursor":null,"total":2,
+      "data":[{"id":"ast_d","object":"asset","kind":"program","title":"New Pad","status":"draft"},
+              {"id":"ast_p","object":"asset","kind":"program","title":"Old Pad","status":"published"}]})"));
+    env.http->On(std::string("GET ") + kApi + "/v1/assets/ast_d",
+                 Json(200, R"({"id":"ast_d","object":"asset","kind":"program","title":"New Pad","status":"draft"})"));
+    Client client(env.Config());
+    auto page = client.SearchAssets({});
+    REQUIRE(page);
+    CHECK_EQ(Header(env.http->Requests().back(), "Authorization"), "Bearer sc_at_old");
+    REQUIRE(page->items.size() == 2);
+    CHECK(page->items[0].IsDraft());
+    CHECK_EQ(page->items[0].status, "draft");
+    CHECK(!page->items[1].IsDraft());
+    auto one = client.GetAsset("ast_d");
+    REQUIRE(one);
+    CHECK_EQ(Header(env.http->Requests().back(), "Authorization"), "Bearer sc_at_old");
+    CHECK(one->IsDraft());
+}
+
+TEST("catalog signed out: anonymous, nothing is a draft")
+{
+    Env env;
+    env.http->On(std::string("GET ") + kApi + "/v1/assets/ast_p",
+                 Json(200, R"({"id":"ast_p","object":"asset","kind":"program","title":"Old Pad","status":"published"})"));
+    Client client(env.Config());
+    auto one = client.GetAsset("ast_p");
+    REQUIRE(one);
+    CHECK(Header(env.http->Requests().back(), "Authorization").empty());
+    CHECK(!one->IsDraft());
+}
+
+TEST("catalog: a refused token and a rejected refresh fall back to anonymous browsing")
+{
+    Env env;
+    env.SignedIn();
+    env.http->OnFn(std::string("GET ") + kApi + "/v1/assets", [](const HttpRequest& rq) {
+        return Header(rq, "Authorization").empty() ? Json(200, R"({"object":"list","has_more":false,"data":[{"id":"ast_p","status":"published"}]})")
+                                                   : Json(401, R"({"type":"about:blank","title":"Unauthorized","status":401})");
+    });
+    env.http->On(std::string("POST ") + kAuth + "/oauth/token", Json(400, R"({"error":"invalid_grant"})"));
+    Client client(env.Config());
+    auto page = client.SearchAssets({});
+    REQUIRE(page);
+    REQUIRE(page->items.size() == 1);
+    CHECK_EQ(env.http->Count("GET https://api.sample.cloud/v1/assets"), 2);
+    CHECK(Header(env.http->Requests().back(), "Authorization").empty());
+    CHECK(!client.IsSignedIn()); // the session ended: signed out, as for any call
+}
+
+TEST("catalog: a token refused even after a refresh falls back to anonymous")
+{
+    Env env;
+    env.SignedIn();
+    env.http->OnFn(std::string("GET ") + kApi + "/v1/assets", [](const HttpRequest& rq) {
+        return Header(rq, "Authorization").empty() ? Json(200, R"({"object":"list","has_more":false,"data":[]})")
+                                                   : Json(401, R"({"type":"about:blank","title":"Unauthorized","status":401})");
+    });
+    env.http->On(std::string("POST ") + kAuth + "/oauth/token", Json(200, kTokenReply));
+    Client client(env.Config());
+    REQUIRE(client.SearchAssets({}));
+    CHECK_EQ(env.http->Count("GET https://api.sample.cloud/v1/assets"), 3); // old token, new token, anonymous
+    CHECK_EQ(env.http->Count("POST https://sample.cloud/oauth/token"), 1);
+}
+
+TEST("catalog: an expired token whose refresh cannot reach the server still browses")
+{
+    Env env;
+    env.SignedIn(0 - 1000); // expired; no route for /oauth/token: a network error
+    env.http->On(std::string("GET ") + kApi + "/v1/assets", Json(200, R"({"object":"list","has_more":false,"data":[]})"));
+    Client client(env.Config());
+    REQUIRE(client.SearchAssets({}));
+    CHECK(Header(env.http->Requests().back(), "Authorization").empty());
+}
+
 TEST("taxonomy: facets and term trees")
 {
     Env env;
