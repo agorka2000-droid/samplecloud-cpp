@@ -268,6 +268,48 @@ struct DownloadManifest
 
 // --- generation (GET /v1/generation-models, /v1/generations) -------------------------------------
 
+/// One of the values a "choice" parameter takes
+struct GenerationParamOption
+{
+    std::string value; ///< what the request sends: "marcus"
+    std::string label; ///< what to show: "Marcus"
+    std::string description;
+    std::string previewUrl; ///< a short clip to listen to (a voice), absolute; may be empty
+};
+
+/// An input a model takes (GenerationModel::params): apps draw their form from these, so new
+/// parameters and options show up without an update.
+struct GenerationParam
+{
+    /// The request field. A dotted name is a field of an object: "zones.low" is {"zones": {"low": ...}}
+    std::string name;
+    /// "text", "number", "choice", "toggle" or "key" ({tonic, scale}); draw an unknown type as text
+    std::string type;
+    std::string label;
+    bool required = false;
+    /// null: none (an optional parameter left out lets the model decide); for a required one, what a form starts with
+    nlohmann::json defaultValue;
+    std::string group; ///< "", "music", "zones" or "advanced" (may stay folded)
+    std::string description;
+    // text
+    bool multiline = false;
+    int minLength = 0, maxLength = 0; ///< 0 = no limit given
+    std::string placeholder;
+    // number
+    std::optional<double> min, max, step;
+    std::string unit; ///< "s", "BPM", "bars", "keys" or "midi"
+    // choice, in the order to show them
+    std::vector<GenerationParamOption> options;
+
+    /// The option with this value, or nullptr
+    const GenerationParamOption* Option(const std::string& value) const
+    {
+        for (const auto& o : options)
+            if (o.value == value) return &o;
+        return nullptr;
+    }
+};
+
 /// A model sounds can be generated with.
 struct GenerationModel
 {
@@ -285,7 +327,23 @@ struct GenerationModel
     double minSeconds = 1, maxSeconds = 30, defaultSeconds = 5;
     std::string licenseName, licenseUrl, licenseNote;
     std::vector<std::string> examples; ///< prompt ideas
+    /// Every input the model takes, in the order a form shows them (API 2026-12-15). Empty from
+    /// servers before that: then the flags above tell what it takes. With params, a model may take
+    /// inputs the flags can't describe (the Voice model: voice, delivery, language), and one it
+    /// doesn't list is refused (seconds excepted, which a model without it ignores).
+    std::vector<GenerationParam> params;
     nlohmann::json raw;
+
+    /// The parameter with this name, or nullptr
+    const GenerationParam* Param(const std::string& paramName) const
+    {
+        for (const auto& p : params)
+            if (p.name == paramName) return &p;
+        return nullptr;
+    }
+    /// Whether the model takes this input: by its params, or by the flags from older servers
+    /// ("seconds", "lyrics", "bpm", "key", "bars", ...).
+    bool Takes(const std::string& paramName) const;
 };
 
 /// The zones of an instrument (GenerationModel::instrument). Each zone counts as one generation
@@ -315,6 +373,10 @@ struct GenerationRequest
     int bars = 0;              ///< loop models: whole 4/4 bars at bpm, sent instead of seconds
     std::optional<int64_t> seed; ///< the same seed and request give the same sound; empty = random
     std::optional<GenerationZones> zones; ///< for an instrument model
+    /// More of the model's params by name, e.g. {"voice": "marcus", "delivery": "shout"}; a dotted
+    /// name goes into an object ("zones.low"). Sent as they are, after the fields above, so a value
+    /// here wins over one of them.
+    nlohmann::json extra = nlohmann::json::object();
 };
 
 /// A zone of a finished instrument

@@ -661,6 +661,20 @@ Result<Generation> Client::CreateGeneration(const GenerationRequest& request)
                          {"step", request.zones->step},
                          {"candidates", request.zones->candidates},
                          {"round_robins", request.zones->roundRobins}};
+    if (request.extra.is_object())
+        for (const auto& [name, value] : request.extra.items())
+        {
+            // "zones.low" -> {"zones": {"low": ...}}
+            json* at = &body;
+            size_t from = 0;
+            for (size_t dot = name.find('.'); dot != std::string::npos; from = dot + 1, dot = name.find('.', from))
+            {
+                json& next = (*at)[name.substr(from, dot - from)];
+                if (!next.is_object()) next = json::object();
+                at = &next;
+            }
+            (*at)[name.substr(from)] = value;
+        }
     auto j = Call("POST", "/v1/generations", {}, body, Auth::Required, NewIdempotencyKey());
     if (!j) return j.error();
     return ParseGeneration(*j);

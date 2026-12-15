@@ -722,6 +722,63 @@ TEST("generation: a loop of whole bars, its private copy")
     CHECK(!body.contains("seconds")); // bars instead of seconds
 }
 
+TEST("generation: a model's parameter schema, the Voice model's own fields")
+{
+    Env env;
+    env.SignedIn();
+    env.http->On(std::string("GET ") + kApi + "/v1/generation-models",
+                 Json(200, R"({"object":"list","data":[
+                   {"id":"tts-voice","label":"Voice","name":"Qwen3-TTS 1.7B","description":"d","music":false,"loop":false,"lyrics":false,
+                    "seconds":{"min":1,"max":20,"default":3},"license":{"name":"Apache 2.0","url":"u","note":"n"},"examples":["Big up the whole crew!"],
+                    "params":[
+                      {"name":"prompt","type":"text","label":"Text to say","required":true,"default":null,"min_length":1,"max_length":200,"placeholder":"Big up the whole crew!"},
+                      {"name":"voice","type":"choice","label":"Voice","required":false,"default":"nadia","options":[
+                        {"value":"nadia","label":"Nadia","description":"Woman, about 30","preview_url":"https://sample.cloud/voices/nadia.mp3"},
+                        {"value":"marcus","label":"Marcus"}]},
+                      {"name":"delivery","type":"choice","label":"Delivery","required":false,"default":"spoken","options":[{"value":"shout","label":"Shout"}]},
+                      {"name":"seed","type":"number","label":"Seed","required":false,"default":null,"min":0,"max":2147483647,"step":1,"group":"advanced"}]},
+                   {"id":"old","label":"Old","name":"Old","music":true,"loop":false,"lyrics":false,"seconds":{"min":1,"max":30,"default":5}}]})"));
+    env.http->On(std::string("POST ") + kApi + "/v1/generations",
+                 Json(201, R"({"id":"gen_V","object":"generation","model":"tts-voice","status":"queued","params":{"voice":"marcus","delivery":"shout"}})"));
+    Client client(env.Config());
+    auto models = client.GenerationModels();
+    REQUIRE(models);
+    REQUIRE(models->size() == 2);
+    const GenerationModel& voice = (*models)[0];
+    REQUIRE(voice.params.size() == 4);
+    CHECK_EQ(voice.params[0].minLength, 1);
+    CHECK_EQ(voice.params[0].maxLength, 200);
+    CHECK(voice.params[0].required && voice.params[0].defaultValue.is_null());
+    const GenerationParam* v = voice.Param("voice");
+    REQUIRE(v);
+    CHECK_EQ(v->type, "choice");
+    CHECK_EQ(v->defaultValue.get<std::string>(), "nadia");
+    REQUIRE(v->options.size() == 2);
+    CHECK_EQ(v->Option("nadia")->previewUrl, "https://sample.cloud/voices/nadia.mp3");
+    CHECK(v->Option("marcus")->previewUrl.empty());
+    CHECK(!v->Option("nobody"));
+    CHECK_EQ(voice.Param("seed")->group, "advanced");
+    CHECK(voice.Param("seed")->max && *voice.Param("seed")->max == 2147483647.0);
+    CHECK(voice.Takes("voice") && !voice.Takes("seconds") && !voice.Takes("lyrics"));
+    // a server before params: the flags tell
+    const GenerationModel& old = (*models)[1];
+    CHECK(old.params.empty());
+    CHECK(old.Takes("seconds") && old.Takes("bpm") && old.Takes("key") && !old.Takes("lyrics") && !old.Takes("voice"));
+
+    GenerationRequest rq;
+    rq.model = "tts-voice";
+    rq.prompt = "Go";
+    rq.extra["voice"] = "marcus";
+    rq.extra["delivery"] = "shout";
+    rq.extra["zones.low"] = 40; // a dotted name goes into an object
+    REQUIRE(client.CreateGeneration(rq));
+    const auto body = nlohmann::json::parse(env.http->Requests().back().body);
+    CHECK_EQ(body["voice"].get<std::string>(), "marcus");
+    CHECK_EQ(body["delivery"].get<std::string>(), "shout");
+    CHECK_EQ(body["zones"]["low"].get<int>(), 40);
+    CHECK_EQ(body["prompt"].get<std::string>(), "Go");
+}
+
 TEST("my packs: list, create, add a generation and sounds")
 {
     Env env;

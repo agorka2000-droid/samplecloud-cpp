@@ -171,7 +171,59 @@ GenerationModel ParseGenerationModel(const json& j)
     m.licenseUrl = Str(l, "url");
     m.licenseNote = Str(l, "note");
     m.examples = Strings(j, "examples");
+    if (const auto* params = Field(j, "params"); params && params->is_array())
+        for (const auto& pj : *params)
+        {
+            if (!pj.is_object()) continue;
+            GenerationParam p;
+            p.name = Str(pj, "name");
+            if (p.name.empty()) continue;
+            p.type = Str(pj, "type");
+            p.label = Str(pj, "label");
+            if (p.label.empty()) p.label = p.name;
+            p.required = Bool(pj, "required");
+            if (const auto* d = Field(pj, "default")) p.defaultValue = *d;
+            p.group = Str(pj, "group");
+            p.description = Str(pj, "description");
+            p.multiline = Bool(pj, "multiline");
+            p.minLength = int(Int(pj, "min_length"));
+            p.maxLength = int(Int(pj, "max_length"));
+            p.placeholder = Str(pj, "placeholder");
+            auto opt = [&](const char* key) -> std::optional<double> {
+                const auto* f = Field(pj, key);
+                return f && f->is_number() ? std::optional<double>(f->get<double>()) : std::nullopt;
+            };
+            p.min = opt("min");
+            p.max = opt("max");
+            p.step = opt("step");
+            p.unit = Str(pj, "unit");
+            if (const auto* options = Field(pj, "options"); options && options->is_array())
+                for (const auto& oj : *options)
+                {
+                    GenerationParamOption o;
+                    o.value = Str(oj, "value");
+                    o.label = Str(oj, "label");
+                    if (o.label.empty()) o.label = o.value;
+                    o.description = Str(oj, "description");
+                    o.previewUrl = Str(oj, "preview_url");
+                    p.options.push_back(std::move(o));
+                }
+            m.params.push_back(std::move(p));
+        }
     return m;
+}
+
+bool GenerationModel::Takes(const std::string& paramName) const
+{
+    if (!params.empty()) return Param(paramName) != nullptr;
+    if (paramName == "prompt" || paramName == "seed") return true;
+    if (paramName == "seconds") return !loop;
+    if (paramName == "lyrics") return lyrics;
+    if (paramName == "bpm") return music || loop;
+    if (paramName == "bars") return loop;
+    if (paramName == "key" || paramName == "time_signature") return music;
+    if (paramName.rfind("zones", 0) == 0) return instrument;
+    return false;
 }
 
 Generation ParseGeneration(const json& j)
