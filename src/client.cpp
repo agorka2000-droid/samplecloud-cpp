@@ -482,6 +482,9 @@ Result<json> Client::Call(const std::string& method, const std::string& path, co
             else
                 mode = Auth::None; // signed out, or the refresh failed: ask as anyone
         }
+        // without a user's token the request names the app: the API asks every request for one or
+        // the other, and limits requests with neither
+        if (mode == Auth::None && !m_cfg.clientId.empty()) rq.headers.emplace_back("Client-Id", m_cfg.clientId);
 
         auto resp = m_cfg.transport->Send(rq);
         if (!resp)

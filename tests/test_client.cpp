@@ -362,6 +362,7 @@ TEST("catalog signed in: the token goes along, drafts are marked")
     auto page = client.SearchAssets({});
     REQUIRE(page);
     CHECK_EQ(Header(env.http->Requests().back(), "Authorization"), "Bearer sc_at_old");
+    CHECK(Header(env.http->Requests().back(), "Client-Id").empty()); // the token names the app
     REQUIRE(page->items.size() == 2);
     CHECK(page->items[0].IsDraft());
     CHECK_EQ(page->items[0].status, "draft");
@@ -381,6 +382,7 @@ TEST("catalog signed out: anonymous, nothing is a draft")
     auto one = client.GetAsset("ast_p");
     REQUIRE(one);
     CHECK(Header(env.http->Requests().back(), "Authorization").empty());
+    CHECK_EQ(Header(env.http->Requests().back(), "Client-Id"), "app_01TESTTESTTESTTESTTESTTEST");
     CHECK(!one->IsDraft());
 }
 
@@ -399,6 +401,7 @@ TEST("catalog: a refused token and a rejected refresh fall back to anonymous bro
     REQUIRE(page->items.size() == 1);
     CHECK_EQ(env.http->Count("GET https://api.sample.cloud/v1/assets"), 2);
     CHECK(Header(env.http->Requests().back(), "Authorization").empty());
+    CHECK_EQ(Header(env.http->Requests().back(), "Client-Id"), "app_01TESTTESTTESTTESTTESTTEST");
     CHECK(!client.IsSignedIn()); // the session ended: signed out, as for any call
 }
 
